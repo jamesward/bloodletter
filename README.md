@@ -30,10 +30,10 @@ on several threads, use `bloodletter.prepare`, `Job.layer` and `Job.plan`.
 ## Use it in a web page
 
 ```bash
-blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o web/slicer.wasm
+blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o slicer.wasm
 ```
 
-The module imports nothing. `web/slicer.js` is a worker that loads it from `/slicer.wasm` and shares
+The module imports nothing. `webslicer/slicer.js` is a worker that loads it from `/slicer.wasm` and shares
 the layers among several workers. Its first lines say what to send it and what it answers.
 
 ## What's here
@@ -41,7 +41,7 @@ the layers among several workers. Its first lines say what to send it and what i
 | Folder | |
 | --- | --- |
 | `bloodletter/` | The slicer |
-| `webslicer/`, `web/` | The WebAssembly module and its worker |
+| `webslicer/` | The WebAssembly module and its worker |
 
 Polygons, STL files and the solids in its tests come from
 [blood-solid](https://github.com/jamesward/blood-solid), which is also the way to make a part in Blood.

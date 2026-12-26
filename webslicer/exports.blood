@@ -1,4 +1,4 @@
-/// The slicer for the page's worker (`web/slicer.js`). The module imports nothing: it can
+/// The slicer for the page's worker (`slicer.js`). The module imports nothing: it can
 /// compute, and that's all. Work is known to the script by a number, 0 for none.
 namespace webslicer
 

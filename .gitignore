@@ -1,4 +1,4 @@
 .blood/
 /bin/
-web/*.wasm
+*.wasm
 .idea/

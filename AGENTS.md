@@ -13,13 +13,13 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 
 ```bash
 blood pkg fetch && blood check && blood lint && blood test
-blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o web/slicer.wasm
+blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o slicer.wasm
 ```
 
 ## Layout
 
 - `bloodletter/`: `section.blood` (cutting), `fill.blood` (lines, gyroid), `plan.blood` (`bloodletter.Job`: paths of each layer, supports, advice), `gcode.blood`, `settings.blood`.
-- `webslicer/`: what `web/slicer.js` calls, built to `web/slicer.wasm`, which isn't committed.
+- `webslicer/`: `slicer.js`, the page's worker, and the module it calls, built to `slicer.wasm`, which isn't committed.
 - `flat` (polygons in whole micrometres), `stl` (`stl.Triangle` is what the slicer takes) and `solid` (the shapes in the tests, and only there) come from `jamesward/blood-solid`. `blood pkg update` takes its newest commit.
 
 ## Rules

@@ -25,4 +25,4 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
-      - run: blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o web/slicer.wasm
+      - run: blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o slicer.wasm
