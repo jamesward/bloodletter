@@ -1,0 +1,178 @@
+namespace bloodletter
+
+/// Whole numbers that look random, the same every time.
+@derive(Copy)
+priv struct Dice { state: u64 }
+priv fn roll(mut d: Dice, below: i64) -> i64 {
+    d.state = (d.state * 48_271) % 2_147_483_647
+    (d.state % below.to_u64()).to_i64()
+}
+
+priv fn point(p: solid.Vec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
+
+/// How many paths of a kind a layer has.
+priv fn count(layer: bloodletter.Layer, kind: bloodletter.Kind) -> u64 {
+    let n: u64 = 0
+    for p in layer.paths { if p.kind == kind { n += 1 } }
+    n
+}
+
+/// The refusal of a print, or nothing.
+priv fn refusal(triangles: [stl.Triangle], s: bloodletter.Settings) -> str {
+    match try bloodletter.plan(triangles, s) {
+        .Ok(_) => "",
+        .Err(e) => e.message(),
+    }
+}
+
+/// A solid as the slicer gets it.
+priv fn mesh(s: solid.Solid) -> Vec<stl.Triangle> {
+    [stl.Triangle { a: point(t[0]), b: point(t[1]), c: point(t[2]) } for t in s.triangles()]
+}
+
+/// The plastic of a print in cubic mm.
+priv fn plastic(p: bloodletter.Print) -> f64 { p.filament * 1.75 * 1.75 * std.f64.PI / 4.0 }
+
+/// How far `p` is from the nearest line of a layer.
+priv fn off_lines(layer: bloodletter.Layer, p: flat.Pt) -> f64 {
+    let best = 1.0e18
+    for path in layer.paths {
+        for i in 0..path.points.len() {
+            if i + 1 == path.points.len() && !path.closed { continue }
+            best = std.f64.min(best, flat.distance(flat.Region { loops: [[path.points[i], path.points[(i + 1) % path.points.len()]]] }, p))
+        }
+    }
+    best
+}
+
+test "a full cube takes the plastic of a cube, in the bed's middle" {
+    let cube = mesh(solid.block(20.0, 20.0, 10.0))
+    let plan = bloodletter.plan(cube, bloodletter.Settings { infill: 1.0 })?
+    let print = plan.print()
+    assert print.layers == 50
+    let ratio = plastic(print) / 4_000.0
+    // The rings around it come on top.
+    assert ratio > 0.97 && ratio < 1.05
+    let (low, high) = (1.0e9f64, 0.0f64)
+    let sum = 0.0
+    for line in print.gcode.lines() {
+        if !line.starts_with("G1 X") { continue }
+        for word in line.split(" ") {
+            if word.starts_with("X") {
+                let x = std.num.parse_f64(word[1..])?
+                low = std.f64.min(low, x)
+                high = std.f64.max(high, x)
+            }
+            if word.starts_with("E") { sum += std.num.parse_f64(word[1..])? }
+        }
+    }
+    assert std.f64.abs(low + high - 220.0) < 0.01 && std.f64.abs(sum - print.filament) < 0.5
+    assert print.seconds > 600.0 && print.seconds < 3_600.0
+}
+
+test "full layers leave no gap, whatever the outline" {
+    let part = solid.block(30.0, 24.0, 2.0).subtract(solid.cylinder(5.0, 4.0).translate(3.0, 2.0, 0.0)).union(solid.cylinder(8.0, 2.0).translate(15.0, 10.0, 0.0))
+    let triangles = mesh(part)
+    let plan = bloodletter.plan(triangles, bloodletter.Settings { infill: 1.0 })?
+    let outline = bloodletter.sections(triangles, stl.report(triangles).min.z.to_f64() + 0.9, 0.2, 1)[0].clone()
+    let d = Dice { state: 99 }
+    let (seen, gaps): (u64, u64) = (0, 0)
+    let (lo, hi) = outline.bounds()
+    for _ in 0..400 {
+        let p = flat.pt(lo.x + roll(mut d, hi.x - lo.x), lo.y + roll(mut d, hi.y - lo.y))
+        let far = off_lines(plan.layers[4], p)
+        if outline.contains(p) && flat.distance(outline, p) > 100.0 {
+            seen += 1
+            if far > 300.0 { gaps += 1 }
+        }
+        // And nothing outside.
+        if !outline.contains(p) && flat.distance(outline, p) > 20.0 { assert far > 210.0 }
+    }
+    assert seen > 200 && gaps <= seen / 100
+}
+
+test "less infill takes less plastic, in both patterns" {
+    let cube = mesh(solid.block(30.0, 30.0, 30.0))
+    for pattern in [bloodletter.Pattern.Gyroid, bloodletter.Pattern.Lines] {
+        let sparse = plastic(bloodletter.plan(cube, bloodletter.Settings { infill: 0.1, pattern })?.print())
+        let dense = plastic(bloodletter.plan(cube, bloodletter.Settings { infill: 0.4, pattern })?.print())
+        // What the inside of 27.6 x 27.6 x 28.4 mm takes for 30 % more.
+        let ratio = (dense - sparse) / (27.4 * 27.4 * 28.4 * 0.3)
+        assert ratio > 0.85 && ratio < 1.15
+    }
+}
+
+test "supports stand under an arm, clear of the model, and only when asked for" {
+    // A post with an arm at the top.
+    let part = solid.block(10.0, 10.0, 20.0).union(solid.block(30.0, 10.0, 3.0).translate(10.0, 0.0, 17.0))
+    let triangles = mesh(part)
+    let plan = bloodletter.plan(triangles, bloodletter.Settings { supports: true })?
+    assert count(plan.layers[40], .Support) > 0 && count(plan.layers[plan.layers.len() - 1], .Support) == 0
+    let advice = bloodletter.prepare(triangles, bloodletter.Settings {})?.advice()
+    // The arm reaches out by 20 mm, 10 mm wide, at 17 mm.
+    assert advice.contact == 100.0 && advice.hanging > 195.0 && advice.hanging < 200.0 && advice.from == 17.0
+    let without = bloodletter.plan(triangles, bloodletter.Settings {})?
+    for l in without.layers { for p in l.paths { assert p.kind != bloodletter.Kind.Support } }
+    let outlines = bloodletter.sections(triangles, stl.report(triangles).min.z.to_f64() + 0.1, 0.2, plan.layers.len())
+    for i in 0..plan.layers.len() {
+        for p in plan.layers[i].paths {
+            if p.kind == bloodletter.Kind.Support { for q in p.points { assert !outlines[i].contains(q) && flat.distance(outlines[i], q) > 300.0 } }
+        }
+    }
+}
+
+test "what doesn't fit, or can't be, is refused with a reason" {
+    let cube = mesh(solid.block(300.0, 20.0, 10.0))
+    assert refusal(cube, bloodletter.Settings {}).contains("300.0 x 20.0 x 10.0")
+    assert refusal(cube, bloodletter.Settings { layer: 0.0 }).contains("layer height")
+    assert refusal(cube, bloodletter.Settings { infill: std.f64.NAN }).contains("infill")
+    assert refusal(mesh(solid.block(0.2, 0.2, 10.0)), bloodletter.Settings {}) != ""
+    let empty: Vec<stl.Triangle> = []
+    assert refusal(empty, bloodletter.Settings {}) != ""
+}
+
+test "sunk lettering on the underside spans, a ledge hangs" {
+    let slot = solid.block(20.0, 20.0, 4.0).subtract(solid.block(10.0, 3.0, 2.0).translate(0.0, 0.0, -1.0))
+    assert bloodletter.prepare(mesh(slot), bloodletter.Settings {})?.advice().hanging == 0.0
+    let ledge = solid.block(20.0, 20.0, 4.0).union(solid.block(4.0, 10.0, 2.0).translate(11.0, 0.0, 2.0))
+    assert bloodletter.prepare(mesh(ledge), bloodletter.Settings {})?.advice().hanging > 25.0
+}
+
+test "a pin held at both ends spans, one held at one end hangs" {
+    let posts = solid.block(4.0, 8.0, 10.0).translate(-6.0, 0.0, 0.0)
+    let one = posts.union(solid.block(8.0, 3.0, 3.0).translate(0.0, 0.0, 5.0))
+    let two = one.union(solid.block(4.0, 8.0, 10.0).translate(6.0, 0.0, 0.0))
+    let advice = bloodletter.prepare(mesh(one), bloodletter.Settings {})?.advice()
+    assert advice.hanging > 20.0 && std.f64.abs(advice.at.2 - 5.0) < 0.11
+    assert bloodletter.prepare(mesh(two), bloodletter.Settings {})?.advice().hanging == 0.0
+}
+
+test "thin walls are solid, whatever their width" {
+    for width in [0.5f64, 0.65, 0.8, 0.95, 1.2, 1.4, 1.6, 2.0, 2.2] {
+        let wall = solid.block(40.0, width, 4.0)
+        let plan = bloodletter.plan(mesh(wall), bloodletter.Settings { shells: 0 })?
+        // Without the skirt around it.
+        for i in 0..plan.layers.len() { plan.layers[i].paths = [p.clone() for p in plan.layers[i].paths if p.kind != bloodletter.Kind.Skirt] }
+        let ratio = plastic(plan.print()) / (40.0 * width * 4.0)
+        assert ratio > 0.9 && ratio < 1.1
+    }
+}
+
+test "steep slopes hang, gentle ones and bridges don't" {
+    let hangs: fn(solid.Solid) -> f64 = { s => match try bloodletter.prepare(mesh(s), bloodletter.Settings {}) { .Ok(job) => job.advice().hanging, .Err(_) => -1.0 } }
+    let post = solid.cylinder(6.0, 10.0)
+    let flare: fn(f64) -> solid.Solid = { r => solid.cylinder(6.0, 10.0).union(solid.cone(6.0, r, 10.0).translate(0.0, 0.0, 10.0)) }
+    // 45, 56, 67 and 80 degrees from upright.
+    assert hangs(flare(16.0)) == 0.0 && hangs(flare(21.0)) == 0.0
+    assert hangs(flare(30.0)) > 300.0 && hangs(flare(60.0)) > 5_000.0
+    // A square one, whose edges are straight.
+    let square = solid.rect(60.0, 60.0).twist(4.0, 0.0, 0.5).mirror_z().translate(0.0, 0.0, 4.0)
+    assert hangs(square) > 500.0
+    // A slab on two walls, 9 mm apart and 20 mm apart.
+    let gate: fn(f64) -> solid.Solid = { w => solid.block(w + 10.0, 10.0, 12.0).subtract(solid.block(w, 20.0, 10.0).translate(0.0, 0.0, -1.0)) }
+    assert hangs(gate(9.0)) == 0.0 && hangs(gate(20.0)) > 100.0
+    // A shelf that is held on one side, and a hole through a counterbore.
+    assert hangs(post.union(solid.block(8.0, 4.0, 2.0).translate(8.0, 0.0, 8.0))) > 10.0
+    let bored = solid.block(20.0, 20.0, 10.0).subtract(solid.cylinder(4.5, 5.0).translate(0.0, 0.0, -1.0)).subtract(solid.cylinder(2.2, 20.0).translate(0.0, 0.0, -1.0))
+    assert hangs(bored) == 0.0
+}

@@ -1,0 +1,35 @@
+This is a Blood workspace: `bloodletter`, a slicer for 3D printing, as a library and as WebAssembly for a web page.
+Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
+
+## Skills
+
+Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file records only project facts and exceptions. For the Blood language, follow the `blood` Skill; for design, domain modeling, effects and testing strategy, follow `zen-of-james`. They come from the MCP servers in `.mcp.json`. Read the relevant ones before working.
+
+## MCP
+
+`skills` and `blood-skill`, in `.mcp.json` (enabled in `.claude/settings.json`) and `.kiro/settings/mcp.json`. In Claude Code their tools may be deferred: load them with ToolSearch.
+
+## Build and test
+
+```bash
+blood pkg fetch && blood check && blood lint && blood test
+blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o web/slicer.wasm
+```
+
+## Layout
+
+- `bloodletter/`: `section.blood` (cutting), `fill.blood` (lines, gyroid), `plan.blood` (`bloodletter.Job`: paths of each layer, supports, advice), `gcode.blood`, `settings.blood`.
+- `webslicer/`: what `web/slicer.js` calls, built to `web/slicer.wasm`, which isn't committed.
+- `flat` (polygons in whole micrometres), `stl` (`stl.Triangle` is what the slicer takes) and `solid` (the shapes in the tests, and only there) come from `jamesward/blood-solid`. `blood pkg update` takes its newest commit.
+
+## Rules
+
+- Every package keeps `caps: []`, and `webslicer` imports nothing.
+- A mesh is untrusted: a bad one is refused with a message that says what to do, and never traps.
+- Don't pass `if a { x } else { y }` as an argument when `x` and `y` are large: Blood copies them, which once made the slicer several times slower.
+- The README's example has its test in `bloodletter/readme_tests.blood`.
+- Keep `blood lint` free of findings.
+
+## Maintenance routine
+
+`.factory/MAINTENANCE.md`, run by a scheduled routine.

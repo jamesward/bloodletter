@@ -1,0 +1,178 @@
+/// Orders for the printer, in the dialect that Marlin, Klipper, Prusa and most others know.
+namespace bloodletter
+
+pub struct bloodletter.Print {
+    pub gcode: str
+    pub layers: u64
+    /// How long it takes, heating aside. Printers differ, so it's an estimate.
+    pub seconds: f64
+    /// The filament it takes, in mm.
+    pub filament: f64
+}
+
+/// In grams, for PLA.
+pub fn bloodletter.Print.grams(p: bloodletter.Print, settings: bloodletter.Settings) -> f64 { p.filament * settings.filament * settings.filament * std.f64.PI / 4.0 * 0.00124 }
+
+/// What the hot end can melt, in cubic mm per second.
+priv const FLOW: f64 = 11.0
+priv const TRAVEL: f64 = 150.0
+/// How fast it gets faster, in mm per second per second.
+priv const ACCELERATION: f64 = 1_500.0
+/// How long plastic needs before more goes on top, in seconds.
+priv const COOLING: f64 = 8.0
+/// How much filament is pulled back before the nozzle moves without printing, in mm.
+priv const RETRACT: f64 = 0.8
+
+/// The name that PrusaSlicer's preview and others know a path by.
+priv fn label(kind: bloodletter.Kind) -> str {
+    match kind {
+        .Skirt => "Skirt/Brim",
+        .Support => "Support material",
+        .Outer => "External perimeter",
+        .Inner => "Perimeter",
+        .Skin => "Solid infill",
+        .Infill => "Internal infill",
+    }
+}
+
+/// `value` with its last `decimals` digits after the point.
+priv fn fixed(mut out: str, value: i64, decimals: u64) {
+    let v = if value < 0 {
+        out.push("-")
+        -value
+    } else { value }
+    let one: i64 = 1
+    for _ in 0..decimals { one *= 10 }
+    out.push("${v / one}.")
+    let rest = v % one
+    for _ in 0..decimals {
+        one /= 10
+        out.push("${rest / one % 10}")
+    }
+}
+
+/// A move of the nozzle: its length and direction, and the speed it would like.
+@derive(Copy)
+priv struct Move { size: f64, x: f64, y: f64, speed: f64 }
+
+/// How long moves take that start and end at rest and slow down for corners.
+priv fn duration(moves: [Move]) -> f64 {
+    let n = moves.len()
+    if n == 0 { return 0.0 }
+    // The speed at the start of each move, and 0 at the end of the last.
+    let at: Vec<f64> = Vec.filled(n + 1, 0.0)
+    for i in 1..n {
+        let (a, b) = (moves[i - 1], moves[i])
+        let straight = std.f64.max(a.x * b.x + a.y * b.y, 0.0)
+        at[i] = std.f64.max(std.f64.min(a.speed, b.speed) * straight * straight, 5.0)
+    }
+    for k in 0..n {
+        let i = n - 1 - k
+        at[i] = std.f64.min(at[i], std.f64.sqrt(at[i + 1] * at[i + 1] + 2.0 * ACCELERATION * moves[i].size))
+    }
+    let sum = 0.0
+    for i in 0..n {
+        let m = moves[i]
+        at[i + 1] = std.f64.min(at[i + 1], std.f64.sqrt(at[i] * at[i] + 2.0 * ACCELERATION * m.size))
+        let (u, v) = (at[i], at[i + 1])
+        let top = std.f64.min(std.f64.max(m.speed, std.f64.max(u, v)), std.f64.sqrt((u * u + v * v) / 2.0 + ACCELERATION * m.size))
+        let ramps = (2.0 * top * top - u * u - v * v) / (2.0 * ACCELERATION)
+        sum += (2.0 * top - u - v) / ACCELERATION + std.f64.max(m.size - ramps, 0.0) / std.f64.max(top, 1.0)
+    }
+    sum
+}
+
+priv fn speed_of(kind: bloodletter.Kind, top: f64) -> f64 {
+    match kind {
+        .Outer => top * 0.5,
+        .Skirt => top * 0.5,
+        .Skin => top * 0.8,
+        .Inner => top,
+        .Infill => top,
+        .Support => top,
+    }
+}
+
+pub fn bloodletter.Plan.print(plan: bloodletter.Plan) -> bloodletter.Print {
+    let s = plan.settings
+    let out = ""
+    let filament_area = s.filament * s.filament * std.f64.PI / 4.0
+    let (seconds, used) = (0.0f64, 0.0f64)
+    let at = flat.pt(0, 0)
+    for i in 0..plan.layers.len() {
+        let layer = plan.layers[i]
+        // The plastic of a mm of line, as a cross-section and as filament.
+        let area = bloodletter.spacing(s.line, layer.height) * layer.height
+        let feed = area / filament_area
+        let most = std.f64.min(if i == 0 { std.f64.min(s.speed, 25.0) } else { s.speed }, FLOW / area)
+        // A small layer goes slower, so that it can cool.
+        let time = 0.0
+        for p in layer.paths { time += path_length(p) / speed_of(p.kind, most) }
+        let slow = std.f64.clamp(time / COOLING, 0.2, 1.0)
+        out.push(";LAYER_CHANGE\n;Z:${tenths(layer.z * 100.0) / 100.0}\n;HEIGHT:${layer.height}\nG1 Z")
+        fixed(mut out, bloodletter.um(layer.z), 3)
+        out.push(" F600\n")
+        if i == 1 { out.push("M106 S255\n") }
+        let moves: Vec<Move> = []
+        let last: Option<bloodletter.Kind> = .None
+        for p in layer.paths {
+            if p.points.len() < 2 { continue }
+            let start = p.points[0]
+            let gap = flat.apart(at, start) / 1_000.0
+            let pull = gap > 1.5
+            if pull {
+                out.push("G1 E-0.8 F2100\n")
+                seconds += 2.0 * RETRACT / 35.0
+            }
+            if gap > 0.0 {
+                out.push("G0 X")
+                fixed(mut out, start.x + plan.shift.x, 3)
+                out.push(" Y")
+                fixed(mut out, start.y + plan.shift.y, 3)
+                out.push(" F9000\n")
+                moves.push(Move { size: gap, x: (start.x - at.x).to_f64() / 1_000.0 / gap, y: (start.y - at.y).to_f64() / 1_000.0 / gap, speed: TRAVEL })
+            }
+            if pull { out.push("G1 E0.8 F2100\n") }
+            if last != .Some(p.kind) {
+                out.push(";TYPE:${label(p.kind)}\n;WIDTH:${s.line}\n")
+                last = .Some(p.kind)
+            }
+            let speed = std.f64.max(speed_of(p.kind, most) * slow, 5.0)
+            out.push("G1 F${std.f64.round(speed * 60.0).to_i64()}\n")
+            at = start
+            let count = if p.closed { p.points.len() + 1 } else { p.points.len() }
+            for k in 1..count {
+                let to = p.points[k % p.points.len()]
+                let size = flat.apart(at, to) / 1_000.0
+                if size == 0.0 { continue }
+                out.push("G1 X")
+                fixed(mut out, to.x + plan.shift.x, 3)
+                out.push(" Y")
+                fixed(mut out, to.y + plan.shift.y, 3)
+                out.push(" E")
+                fixed(mut out, std.f64.round(size * feed * p.flow * 100_000.0).to_i64(), 5)
+                out.push("\n")
+                used += size * feed * p.flow
+                moves.push(Move { size, x: (to.x - at.x).to_f64() / 1_000.0 / size, y: (to.y - at.y).to_f64() / 1_000.0 / size, speed })
+                at = to
+            }
+        }
+        seconds += duration(moves)
+    }
+    let top = plan.layers[plan.layers.len() - 1].z
+    let head = ";FLAVOR:Marlin\n;TIME:${std.f64.round(seconds).to_i64()}\n;Filament used: ${std.f64.round(used) / 1_000.0}m\n;Layer height: ${s.layer}\n;Made by bloodletter\nM140 S${s.bed_temp}\nM104 S${s.nozzle_temp}\nM190 S${s.bed_temp}\nM109 S${s.nozzle_temp}\nG21\nG90\nM83\nG28\nM107\nG92 E0\n"
+    let park = std.f64.min(top + 10.0, s.bed_z)
+    let tail = ";END\nG1 E-2 F2100\nG1 Z"
+    fixed(mut tail, bloodletter.um(park), 3)
+    tail.push(" F600\nG0 X0.000 Y")
+    fixed(mut tail, bloodletter.um(s.bed_y - 5.0), 3)
+    tail.push(" F6000\nM107\nM104 S0\nM140 S0\nM84\n")
+    bloodletter.Print { gcode: "${head}${out}${tail}", layers: plan.layers.len(), seconds, filament: used }
+}
+
+/// In mm, with the way back of a ring.
+priv fn path_length(p: bloodletter.Path) -> f64 {
+    let sum = length_of(p.points)
+    if p.closed && p.points.len() > 1 { sum += flat.apart(p.points[p.points.len() - 1], p.points[0]) }
+    sum / 1_000.0
+}

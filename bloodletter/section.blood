@@ -1,0 +1,42 @@
+/// Cutting a model into layers.
+namespace bloodletter
+
+/// Where the edge from `p` to `q` passes height `z`. The same for the edge's two triangles,
+/// so that their pieces of outline meet exactly.
+priv fn crossing(p: stl.Point, q: stl.Point, z: f64) -> flat.Pt {
+    let (a, b) = if p.cmp(q) is .Less { (p, q) } else { (q, p) }
+    let part = (z - a.z.to_f64()) / (b.z.to_f64() - a.z.to_f64())
+    let (ax, ay) = (a.x.to_f64(), a.y.to_f64())
+    flat.pt(bloodletter.um(ax + (b.x.to_f64() - ax) * part), bloodletter.um(ay + (b.y.to_f64() - ay) * part))
+}
+
+/// The model's outline at each of `count` heights: the first `first`, and each other `step`
+/// above the one before.
+pub fn bloodletter.sections(triangles: [stl.Triangle], first: f64, step: f64, count: u64) -> Vec<flat.Region> {
+    let edges: Vec<Vec<flat.Edge>> = []
+    for _ in 0..count { edges.push([]) }
+    for t in triangles {
+        let corners = [t.a, t.b, t.c]
+        let low = std.f32.min(t.a.z, std.f32.min(t.b.z, t.c.z)).to_f64()
+        let high = std.f32.max(t.a.z, std.f32.max(t.b.z, t.c.z)).to_f64()
+        let from = std.f64.max(std.f64.floor((low - first) / step), 0.0).to_u64()
+        for i in from..count {
+            let z = first + step * i.to_f64()
+            if z > high { break }
+            let (down, up): (Option<flat.Pt>, Option<flat.Pt>) = (.None, .None)
+            for k in 0..3 {
+                let (p, q) = (corners[k], corners[(k + 1) % 3])
+                // A corner exactly at the height counts as above it.
+                let (p_above, q_above) = (p.z.to_f64() >= z, q.z.to_f64() >= z)
+                if p_above && !q_above { down = .Some(crossing(p, q, z)) }
+                if !p_above && q_above { up = .Some(crossing(p, q, z)) }
+            }
+            // From where the triangle's edge comes down to where it goes up keeps the inside
+            // on the left.
+            if down is .Some(a) && up is .Some(b) && a != b { edges[i].push(flat.Edge { a, b, second: false }) }
+        }
+    }
+    let out: Vec<flat.Region> = []
+    for i in 0..count { out.push(flat.resolve(std.mem.take(mut edges[i]), .Union).simplified(12)) }
+    out
+}

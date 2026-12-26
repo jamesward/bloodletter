@@ -1,0 +1,170 @@
+/// The slicer for the page's worker (`web/slicer.js`). The module imports nothing: it can
+/// compute, and that's all. Work is known to the script by a number, 0 for none.
+namespace webslicer
+
+/// One model's slicing, as far as it has come.
+priv struct Work {
+    job: Option<bloodletter.Job>
+    /// All of them, in order. One without paths isn't planned yet.
+    layers: Vec<bloodletter.Layer>
+    /// What was asked for last, for the script to fetch.
+    numbers: Vec<f32>
+    packed: Vec<f64>
+    memo: bloodletter.Memo
+    text: str
+}
+
+/// What the page shows of a finished print.
+@derive(Copy, std.Json)
+priv struct Summary { layers: u64, seconds: f64, filament_mm: f64, grams: f64, contact: f64, hanging: f64, hanging_from: f64, lost: f64 }
+
+/// Starts slicing an STL file. `settings` is `bloodletter.Settings` as JSON. When the answer isn't
+/// ready to go on, `slice_count` is 0 and `slice_text` says why.
+@export("slice_start")
+pub fn slice_start(file: [u8], settings: [u8]) -> u64 {
+    let work = Work { job: .None, layers: [], numbers: [], packed: [], memo: bloodletter.Memo.new(), text: "" }
+    try {
+        let wanted = std.json.decode<bloodletter.Settings>(std.bytes.to_str(settings)?)?
+        let job = bloodletter.prepare(stl.decode(file)?, wanted)?
+        work.layers = [bloodletter.Layer { z: 0.0, height: 0.0, paths: [], lost: 0.0 } for _ in 0..job.count()]
+        work.job = .Some(move job)
+    } catch {
+        bloodletter.Error.Setting { message } => work.text = message.clone(),
+        bloodletter.Error.TooLarge { message } => work.text = message.clone(),
+        bloodletter.Error.Nothing => work.text = bloodletter.Error.Nothing.message(),
+        stl.Error.Malformed => work.text = "This isn't an STL file.",
+        stl.Error.NotFinite => work.text = "The file has a coordinate that isn't a number.",
+        std.json.Bad { .. } => work.text = "A setting is missing or isn't a number.",
+        std.Malformed { .. } => work.text = "The settings aren't text.",
+    }
+    std.hot.box_new<Work>(move work)
+}
+
+@export("slice_free")
+pub fn slice_free(handle: u64) { let _ = std.hot.try_box_take<Work>(handle) }
+
+/// Does something with the work, if there's one with this number.
+priv fn on(handle: u64, change: |mut Work| -> u32) -> u32 {
+    let .Some(w) = std.hot.try_box_take<Work>(handle) else { return 0 }
+    let n = change(mut w)
+    std.hot.box_put<Work>(handle, move w)
+    n
+}
+
+/// How many layers there will be.
+@export("slice_count")
+pub fn slice_count(handle: u64) -> u32 { on(handle) { mut w => if w.job is .Some(job) { job.count().to_u32() } else { 0 } } }
+
+priv fn number_of(kind: bloodletter.Kind) -> f32 {
+    match kind {
+        .Skirt => 0.0,
+        .Support => 1.0,
+        .Outer => 2.0,
+        .Inner => 3.0,
+        .Skin => 4.0,
+        .Infill => 5.0,
+    }
+}
+
+/// Plans layer `i`, from 0. The answer is how many numbers `slice_numbers` has then: six for each
+/// straight piece, which are both ends' x and y, its top's height, and its kind.
+@export("slice_layer")
+pub fn slice_layer(handle: u64, i: u32) -> u32 {
+    on(handle) { mut w =>
+        let numbers: Vec<f32> = []
+        if w.job is .Some(job) && i.to_u64() < job.count() {
+            let l = job.layer(i.to_u64(), mut w.memo)
+            for p in l.paths {
+                let n = p.points.len()
+                for k in 1..if p.closed { n + 1 } else { n } {
+                    let (a, b) = (p.points[k - 1], p.points[k % n])
+                    for v in [a.x, a.y, b.x, b.y] { numbers.push((v.to_f64() / 1_000.0).to_f32()) }
+                    numbers.push(l.z.to_f32())
+                    numbers.push(number_of(p.kind))
+                }
+            }
+            w.layers[i.to_u64()] = move l
+        }
+        w.numbers = numbers
+        w.numbers.len().to_u32()
+    }
+}
+
+@export("slice_numbers")
+pub fn slice_numbers(handle: u64, mut out: [f32]) -> u32 {
+    on(handle) { mut w =>
+        let n = std.num.min(w.numbers.len(), out.len())
+        for i in 0..n { out[i] = w.numbers[i] }
+        n.to_u32()
+    }
+}
+
+/// Takes a planned layer out, to send it to another worker with the same model and settings.
+/// The answer is how many numbers `slice_packed` has then.
+@export("slice_pack")
+pub fn slice_pack(handle: u64, i: u32) -> u32 {
+    on(handle) { mut w =>
+        if i.to_u64() >= w.layers.len() { return 0 }
+        w.packed = packed(w.layers[i.to_u64()])
+        w.layers[i.to_u64()].paths = []
+        w.packed.len().to_u32()
+    }
+}
+
+@export("slice_packed")
+pub fn slice_packed(handle: u64, mut out: [f64]) -> u32 {
+    on(handle) { mut w =>
+        let n = std.num.min(w.packed.len(), out.len())
+        for i in 0..n { out[i] = w.packed[i] }
+        n.to_u32()
+    }
+}
+
+/// Puts in what another worker has packed. The answer is 0 if it isn't a layer.
+@export("slice_put")
+pub fn slice_put(handle: u64, i: u32, data: [f64]) -> u32 {
+    on(handle) { mut w =>
+        if i.to_u64() >= w.layers.len() { return 0 }
+        let l = unpacked(data) ?? return 0
+        w.layers[i.to_u64()] = move l
+        1
+    }
+}
+
+/// After the last layer: 1 when there's a print. The G-code is then the text, with a line of
+/// JSON before it that has what `Summary` has. Otherwise the text says why not.
+@export("slice_finish")
+pub fn slice_finish(handle: u64) -> u32 {
+    on(handle) { mut w =>
+        let .Some(job) = w.job else { return 0 }
+        let lost = 0.0
+        for l in w.layers { lost += l.lost }
+        match try job.plan(std.mem.take(mut w.layers)) {
+            .Err(e) => {
+                w.text = e.message()
+                0
+            },
+            .Ok(plan) => {
+                let print = plan.print()
+                let advice = job.advice()
+                let summary = Summary { layers: print.layers, seconds: print.seconds, filament_mm: print.filament, grams: print.grams(job.settings), contact: advice.contact, hanging: advice.hanging, hanging_from: advice.from, lost: lost * job.settings.layer }
+                w.text = "${std.json.encode(summary)}\n${print.gcode}"
+                1
+            },
+        }
+    }
+}
+
+/// How many bytes `slice_text` has.
+@export("slice_text_len")
+pub fn slice_text_len(handle: u64) -> u32 { on(handle) { mut w => w.text.len().to_u32() } }
+
+@export("slice_text")
+pub fn slice_text(handle: u64, mut out: [u8]) -> u32 {
+    on(handle) { mut w =>
+        let bytes = std.bytes.of_str(w.text)
+        let n = std.num.min(bytes.len(), out.len())
+        for i in 0..n { out[i] = bytes[i] }
+        n.to_u32()
+    }
+}

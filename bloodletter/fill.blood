@@ -1,0 +1,260 @@
+/// Filling a region with lines.
+namespace bloodletter
+
+/// One straight run across the region, in row `row`.
+@derive(Copy)
+priv struct Run { row: i64, a: flat.Pt, b: flat.Pt }
+
+/// Parallel lines `spacing` apart at `angle`, joined at their ends where the next one starts
+/// near by. The rows are the same for every region and layer, so that layers match.
+pub fn bloodletter.hatch(r: flat.Region, angle: f64, spacing: f64) -> Vec<Vec<flat.Pt>> {
+    let (sin, cos) = std.f64.sin_cos(angle)
+    // Crossings of the outlines with the rows, in a plane turned so that rows are level.
+    let hits: Vec<(i64, f64)> = []
+    for l in r.loops {
+        for i in 0..l.len() {
+            let (p, q) = (l[i], l[(i + 1) % l.len()])
+            let (px, py) = (p.x.to_f64() * cos + p.y.to_f64() * sin, p.y.to_f64() * cos - p.x.to_f64() * sin)
+            let (qx, qy) = (q.x.to_f64() * cos + q.y.to_f64() * sin, q.y.to_f64() * cos - q.x.to_f64() * sin)
+            let (low, high) = (std.f64.min(py, qy), std.f64.max(py, qy))
+            let row = std.f64.ceil(low / spacing)
+            while row * spacing < high {
+                hits.push((row.to_i64(), px + (qx - px) * (row * spacing - py) / (qy - py)))
+                row += 1.0
+            }
+        }
+    }
+    hits.sort_by { g, h => match g.0.cmp(h.0) { .Equal => if g.1 < h.1 { .Less } else if g.1 > h.1 { .Greater } else { .Equal }, o => o } }
+    let runs: Vec<Run> = []
+    let i: u64 = 0
+    while i + 1 < hits.len() {
+        let ((row, from), (other, to)) = (hits[i], hits[i + 1])
+        if row != other {
+            i += 1
+            continue
+        }
+        let y = row.to_f64() * spacing
+        let (a, b) = (flat.moved(flat.pt(0, 0), from * cos - y * sin, from * sin + y * cos), flat.moved(flat.pt(0, 0), to * cos - y * sin, to * sin + y * cos))
+        // Shorter than a line is wide, it would only be a blob.
+        if to - from > 200.0 { runs.push(Run { row, a, b }) }
+        i += 2
+    }
+    joined(runs, spacing)
+}
+
+/// Runs to and fro: each continues with the nearest end in the next row, if that's close.
+priv fn joined(runs: [Run], spacing: f64) -> Vec<Vec<flat.Pt>> {
+    let used: Vec<bool> = Vec.filled(runs.len(), false)
+    let out: Vec<Vec<flat.Pt>> = []
+    for start in 0..runs.len() {
+        if used[start] { continue }
+        used[start] = true
+        let points: Vec<flat.Pt> = [runs[start].a, runs[start].b]
+        let row = runs[start].row
+        let from = start
+        loop {
+            let end = points[points.len() - 1]
+            let best: Option<u64> = .None
+            let nearest = spacing * 2.0
+            for i in from + 1..runs.len() {
+                if runs[i].row > row + 1 { break }
+                if used[i] || runs[i].row != row + 1 { continue }
+                let near = std.f64.min(flat.apart(end, runs[i].a), flat.apart(end, runs[i].b))
+                if near < nearest {
+                    nearest = near
+                    best = .Some(i)
+                }
+            }
+            let .Some(i) = best else { break }
+            used[i] = true
+            if flat.apart(end, runs[i].a) <= flat.apart(end, runs[i].b) {
+                points.push(runs[i].a)
+                points.push(runs[i].b)
+            } else {
+                points.push(runs[i].b)
+                points.push(runs[i].a)
+            }
+            row += 1
+            from = i
+        }
+        out.push(points)
+    }
+    out
+}
+
+/// The outlines of a region in level strips, for cutting many short lines fast.
+priv struct Cutter { from: i64, size: i64, strips: Vec<Vec<(flat.Pt, flat.Pt)>> }
+
+priv fn cutter(r: flat.Region) -> Cutter {
+    let (from, to): (i64, i64) = (i64.MAX, i64.MIN)
+    let count: i64 = 0
+    for l in r.loops {
+        for p in l {
+            from = std.num.min(from, p.y)
+            to = std.num.max(to, p.y)
+            count += 1
+        }
+    }
+    let n = std.num.clamp(count / 4, 1, 256)
+    let size = (to - from) / n + 1
+    let strips_: Vec<Vec<(flat.Pt, flat.Pt)>> = []
+    for _ in 0..n { strips_.push([]) }
+    for l in r.loops {
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()])
+            for s in (std.num.min(a.y, b.y) - from) / size..(std.num.max(a.y, b.y) - from) / size + 1 { strips_[s.to_u64()].push((a, b)) }
+        }
+    }
+    Cutter { from, size, strips: strips_ }
+}
+
+priv fn holds(c: Cutter, p: flat.Pt) -> bool {
+    if p.y < c.from { return false }
+    let s = ((p.y - c.from) / c.size).to_u64()
+    if s >= c.strips.len() { return false }
+    let count: i64 = 0
+    for (a, b) in c.strips[s] {
+        if a.y <= p.y && b.y > p.y && flat.turn(a, b, p) > 0 { count += 1 }
+        if b.y <= p.y && a.y > p.y && flat.turn(a, b, p) < 0 { count -= 1 }
+    }
+    count > 0
+}
+
+/// How far along the way from `a` to `b` it meets the outlines, in order, from 0 to 1.
+priv fn meetings(c: Cutter, a: flat.Pt, b: flat.Pt) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let last = c.strips.len().to_i64() - 1
+    let (low, high) = (std.num.max((std.num.min(a.y, b.y) - c.from) / c.size, 0), std.num.min((std.num.max(a.y, b.y) - c.from) / c.size, last))
+    for s in low..high + 1 {
+        for (p, q) in c.strips[s.to_u64()] {
+            let (u, v) = (flat.turn(p, q, a), flat.turn(p, q, b))
+            if (u > 0) != (v > 0) && (flat.turn(a, b, p) > 0) != (flat.turn(a, b, q) > 0) { out.push(u.to_f64() / (u - v).to_f64()) }
+        }
+    }
+    out.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    out
+}
+
+/// The parts of a line that are in the region.
+priv fn clipped(c: Cutter, line: [flat.Pt], mut out: Vec<Vec<flat.Pt>>) {
+    let now: Vec<flat.Pt> = []
+    let inside_ = line.len() > 0 && holds(c, line[0])
+    if inside_ { now.push(line[0]) }
+    for i in 1..line.len() {
+        let (a, b) = (line[i - 1], line[i])
+        let cuts = meetings(c, a, b)
+        let from = 0.0
+        for k in 0..cuts.len() + 1 {
+            let to = if k < cuts.len() { cuts[k] } else { 1.0 }
+            if k > 0 || cuts.len() > 0 {
+                if to - from < 0.000001 { continue }
+                // Asked anew after every meeting, which may be only a touch.
+                let mid = (from + to) / 2.0
+                let (x, y) = ((b.x - a.x).to_f64(), (b.y - a.y).to_f64())
+                let is_in = holds(c, flat.moved(a, x * mid, y * mid))
+                if is_in && !inside_ { now.push(flat.moved(a, x * from, y * from)) }
+                if !is_in && inside_ {
+                    now.push(flat.moved(a, x * from, y * from))
+                    if now.len() >= 2 { out.push(std.mem.take(mut now)) } else { now = [] }
+                }
+                inside_ = is_in
+            }
+            from = to
+        }
+        if inside_ { now.push(b) }
+    }
+    if now.len() >= 2 { out.push(now) }
+}
+
+/// The section at height `z` of a gyroid, a surface of wavy walls that repeats every `period`,
+/// all in micrometres.
+pub fn bloodletter.gyroid(r: flat.Region, z: f64, period: f64) -> Vec<Vec<flat.Pt>> {
+    if r.is_empty() { return [] }
+    let (lo, hi) = r.bounds()
+    // Ten steps a wave. The grid is the same for every region, so that layers match.
+    let step = period / 10.0
+    let (x0, y0) = (std.f64.floor(lo.x.to_f64() / step) - 1.0, std.f64.floor(lo.y.to_f64() / step) - 1.0)
+    let nx = (std.f64.ceil(hi.x.to_f64() / step) - x0).to_u64() + 2
+    let ny = (std.f64.ceil(hi.y.to_f64() / step) - y0).to_u64() + 2
+    let wave = 2.0 * std.f64.PI / period
+    let (sz, cz) = std.f64.sin_cos(z * wave)
+    let across: Vec<(f64, f64)> = [std.f64.sin_cos((x0 + i.to_f64()) * step * wave) for i in 0..nx]
+    let along: Vec<(f64, f64)> = [std.f64.sin_cos((y0 + i.to_f64()) * step * wave) for i in 0..ny]
+    let height: Vec<f64> = Vec.with_capacity(nx * ny)
+    for j in 0..ny {
+        let (sy, cy) = along[j]
+        for i in 0..nx {
+            let (sx, cx) = across[i]
+            height.push(sx * cy + sy * cz + sz * cx)
+        }
+    }
+    // A crossing on the grid's edge to the right of a point has the point's number, and one on
+    // the edge above it that number plus `nx * ny`. Each has up to two neighbours.
+    let half = nx * ny
+    let none = u64.MAX
+    let next: Vec<(u64, u64)> = Vec.filled(half * 2, (none, none))
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            let n = j * nx + i
+            let (a, b, c, d) = (height[n] > 0.0, height[n + 1] > 0.0, height[n + nx + 1] > 0.0, height[n + nx] > 0.0)
+            let (bottom, right, top, left) = (n, half + n + 1, n + nx, half + n)
+            let on: Vec<u64> = []
+            if a != b { on.push(bottom) }
+            if b != c { on.push(right) }
+            if c != d { on.push(top) }
+            if d != a { on.push(left) }
+            if on.len() == 2 { link(mut next, on[0], on[1]) }
+            if on.len() == 4 {
+                // A saddle: the middle says which corners belong together.
+                let middle = height[n] + height[n + 1] + height[n + nx + 1] + height[n + nx] > 0.0
+                if middle == a {
+                    link(mut next, bottom, right)
+                    link(mut next, top, left)
+                } else {
+                    link(mut next, bottom, left)
+                    link(mut next, top, right)
+                }
+            }
+        }
+    }
+    let cut = cutter(r)
+    let done: Vec<bool> = Vec.filled(half * 2, false)
+    let out: Vec<Vec<flat.Pt>> = []
+    // First the lines that end at the grid's border, then the rings.
+    for rings in [false, true] {
+        for start in 0..half * 2 {
+            let (f, g) = next[start]
+            if done[start] || f == none || (g != none && !rings) { continue }
+            let line: Vec<flat.Pt> = []
+            let at = start
+            loop {
+                done[at] = true
+                let n = at % half
+                let (i, j) = ((n % nx).to_f64(), (n / nx).to_f64())
+                let other = if at < half { n + 1 } else { n + nx }
+                let part = height[n] / (height[n] - height[other])
+                line.push(flat.moved(flat.pt(0, 0), (x0 + i + (if at < half { part } else { 0.0 })) * step, (y0 + j + (if at < half { 0.0 } else { part })) * step))
+                let (p, q) = next[at]
+                if p != none && !done[p] { at = p } else if q != none && !done[q] { at = q } else { break }
+            }
+            if rings && line.len() > 2 { line.push(line[0]) }
+            clipped(cut, flat.thinned(line, 30), mut out)
+        }
+    }
+    out.retain { l => length_of(l) > 800.0 }
+    out
+}
+
+priv fn link(mut next: Vec<(u64, u64)>, a: u64, b: u64) {
+    for (from, to) in [(a, b), (b, a)] {
+        let (p, q) = next[from]
+        next[from] = if p == u64.MAX { (to, q) } else { (p, to) }
+    }
+}
+
+/// In micrometres.
+priv fn length_of(line: [flat.Pt]) -> f64 {
+    let sum = 0.0
+    for i in 1..line.len() { sum += flat.apart(line[i - 1], line[i]) }
+    sum
+}

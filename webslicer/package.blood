@@ -1,0 +1,11 @@
+Package {
+    name: "webslicer"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "flat", source: .Git { url: "https://github.com/jamesward/blood-solid", branch: "main", path: "flat" }, caps: [] }
+        Dep { name: "bloodletter", caps: [] }
+        Dep { name: "stl", source: .Git { url: "https://github.com/jamesward/blood-solid", branch: "main", path: "stl" }, caps: [] }
+    ]
+    ffi: Ffi { symbols: ["slice_*"] }
+}

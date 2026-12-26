@@ -1,0 +1,18 @@
+/// The README's example, so it keeps compiling and working.
+namespace readme
+
+/// The G-code for an STL file.
+pub fn readme.gcode(file: [u8]) -> str fails { stl.Error, bloodletter.Error } {
+    let settings = bloodletter.Settings { layer: 0.2, infill: 0.15, supports: true }
+    let print = bloodletter.plan(stl.decode(file)?, settings)?.print()
+    print.gcode
+}
+
+priv fn corner(p: solid.Vec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
+
+test "readme: an STL file becomes G-code" {
+    let cube: Vec<stl.Triangle> = [stl.Triangle { a: corner(t[0]), b: corner(t[1]), c: corner(t[2]) } for t in solid.block(10.0, 10.0, 2.0).triangles()]
+    let gcode = readme.gcode(stl.encode(cube).view_of())?
+    assert gcode.starts_with(";FLAVOR:Marlin\n")
+    assert gcode.contains("G1 X")
+}

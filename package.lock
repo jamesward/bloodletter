@@ -1,0 +1,33 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "flat"
+      url: "https://github.com/jamesward/blood-solid"
+      version: "0.1.0"
+      ref: "refs/heads/main"
+      commit: "bedb0d77feda2c09d9dcc7bd3004b24871d4ffb5"
+      hash: "blake3:cd4fb2b1ba0906ba2663fd34b8247ff5228325df8b036d5f289688af5febe63b"
+      path: "flat"
+    }
+    LockedDep {
+      name: "solid"
+      url: "https://github.com/jamesward/blood-solid"
+      version: "0.1.0"
+      ref: "refs/heads/main"
+      commit: "bedb0d77feda2c09d9dcc7bd3004b24871d4ffb5"
+      hash: "blake3:e0e9b72305f404ca2365b8ba0ffb62b6f2bfe611e1bab6d3ab21bfb67d233533"
+      path: "solid"
+      deps: ["flat"]
+      test_only: true
+    }
+    LockedDep {
+      name: "stl"
+      url: "https://github.com/jamesward/blood-solid"
+      version: "0.1.0"
+      ref: "refs/heads/main"
+      commit: "bedb0d77feda2c09d9dcc7bd3004b24871d4ffb5"
+      hash: "blake3:0137917d28add02ddd0bcf5ec9d53d1bdf0c68415d1df732a259dbd57aa8c105"
+      path: "stl"
+    }
+  ]
+}

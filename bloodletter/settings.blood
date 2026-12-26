@@ -1,0 +1,82 @@
+/// What the person printing can choose. Lengths are millimetres.
+namespace bloodletter
+
+@derive(Copy, std.Eq, std.Json, std.Show)
+pub enum bloodletter.Pattern {
+    /// Wavy walls that are as strong in every direction.
+    Gyroid,
+    /// Straight lines, crosswise from layer to layer. Faster.
+    Lines,
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct bloodletter.Settings {
+    /// The height of a layer.
+    pub layer: f64 = 0.2
+    /// The width of a line of plastic: a little over the nozzle's.
+    pub line: f64 = 0.45
+    /// Lines around the outside of each layer.
+    pub walls: u64 = 3
+    /// Solid layers at the top and at the bottom.
+    pub shells: u64 = 4
+    /// How much of the inside is plastic, from 0 to 1.
+    pub infill: f64 = 0.15
+    pub pattern: bloodletter.Pattern = .Gyroid
+    /// Whether to hold up what would hang in the air.
+    pub supports: bool = false
+    /// The width of a flat rim that holds the first layer down; 0 for none.
+    pub brim: f64 = 0.0
+    /// The bed, and how high the printer reaches.
+    pub bed_x: f64 = 220.0
+    pub bed_y: f64 = 220.0
+    pub bed_z: f64 = 250.0
+    /// In degrees Celsius.
+    pub nozzle_temp: u64 = 210
+    pub bed_temp: u64 = 60
+    /// The fastest the nozzle moves while printing, in mm per second. Outer walls go at half.
+    pub speed: f64 = 80.0
+    pub filament: f64 = 1.75
+}
+
+@derive(std.Eq, std.Show)
+pub enum bloodletter.Error {
+    /// A setting is out of its range.
+    Setting { message: str },
+    /// The model is larger than the printer.
+    TooLarge { message: str },
+    /// Nothing of the model is thick enough to print.
+    Nothing,
+}
+
+pub fn bloodletter.Error.message(e: bloodletter.Error) -> str {
+    match e {
+        .Setting { message } => message.clone(),
+        .TooLarge { message } => message.clone(),
+        .Nothing => "Nothing of the model is thick enough to print.",
+    }
+}
+
+priv fn within(name: str, value: f64, low: f64, high: f64) fails { bloodletter.Error } {
+    // Written so that what isn't a number fails too.
+    if !(value >= low && value <= high) { fail .Setting { message: "${name} must be from ${low} to ${high}." } }
+}
+
+pub fn bloodletter.Settings.check(s: bloodletter.Settings) fails { bloodletter.Error } {
+    within("The layer height", s.layer, 0.05, 0.6)?
+    within("The line width", s.line, 0.2, 1.5)?
+    if s.line < s.layer * 1.2 { fail .Setting { message: "The line width must be at least 1.2 times the layer height." } }
+    within("The number of walls", s.walls.to_f64(), 1.0, 20.0)?
+    within("The number of shells", s.shells.to_f64(), 0.0, 50.0)?
+    within("The infill", s.infill, 0.0, 1.0)?
+    within("The brim", s.brim, 0.0, 30.0)?
+    within("The bed's width", s.bed_x, 50.0, 1_000.0)?
+    within("The bed's depth", s.bed_y, 50.0, 1_000.0)?
+    within("The printer's height", s.bed_z, 50.0, 1_000.0)?
+    within("The nozzle temperature", s.nozzle_temp.to_f64(), 150.0, 320.0)?
+    within("The bed temperature", s.bed_temp.to_f64(), 0.0, 130.0)?
+    within("The speed", s.speed, 5.0, 500.0)?
+    within("The filament's diameter", s.filament, 1.0, 3.2)?
+}
+
+/// Millimetres as whole micrometres.
+pub fn bloodletter.um(mm: f64) -> i64 { std.f64.round(mm * 1_000.0).to_i64() }

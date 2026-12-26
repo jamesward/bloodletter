@@ -1,0 +1,499 @@
+/// What the nozzle draws, layer by layer.
+namespace bloodletter
+
+@derive(Copy, std.Eq, std.Show)
+pub enum bloodletter.Kind { Skirt, Support, Outer, Inner, Skin, Infill }
+
+pub struct bloodletter.Path {
+    pub kind: bloodletter.Kind
+    /// Whether it ends where it starts. The start isn't repeated.
+    pub closed: bool
+    pub points: Vec<flat.Pt>
+    /// How much plastic it gets, as a share of a whole line's.
+    pub flow: f64 = 1.0
+}
+
+pub struct bloodletter.Layer {
+    /// Its top, in mm above the bed.
+    pub z: f64
+    pub height: f64
+    /// In the order of printing.
+    pub paths: Vec<bloodletter.Path>
+    /// How much of it, in square millimetres, is narrower than a line and so isn't printed.
+    pub lost: f64
+}
+
+pub struct bloodletter.Plan {
+    pub settings: bloodletter.Settings
+    /// What to add to the paths' x and y, which are the model's, to print in the bed's middle.
+    pub shift: flat.Pt
+    pub layers: Vec<bloodletter.Layer>
+}
+
+/// A model cut into outlines. Its layers can be planned in any order, also at the same time,
+/// but it's fastest to plan many in a row with one `Memo`.
+pub struct bloodletter.Job {
+    pub settings: bloodletter.Settings
+    pub shift: flat.Pt
+    outlines: Vec<flat.Region>
+    below: Vec<flat.Region>
+}
+
+/// Everything narrower than this, in micrometres, isn't filled.
+priv const SLIVER: i64 = 300
+/// Gaps between walls narrower than this stay open: the walls' plastic spreads that far.
+priv const GAP: i64 = 120
+/// The walls of how many islands to remember before starting anew.
+priv const KEPT: u64 = 24
+
+/// How far apart lines lie that are `line` wide and `height` high: their round sides overlap.
+pub fn bloodletter.spacing(line: f64, height: f64) -> f64 { line - height * (1.0 - std.f64.PI / 4.0) }
+
+/// The whole print in one go.
+pub fn bloodletter.plan(triangles: [stl.Triangle], settings: bloodletter.Settings) -> bloodletter.Plan fails { bloodletter.Error } {
+    let job = bloodletter.prepare(triangles, settings)?
+    let memo = bloodletter.Memo.new()
+    let layers = [job.layer(i, mut memo) for i in 0..job.count()]
+    job.plan(move layers)?
+}
+
+pub fn bloodletter.prepare(triangles: [stl.Triangle], settings: bloodletter.Settings) -> bloodletter.Job fails { bloodletter.Error } {
+    settings.check()?
+    let r = stl.report(triangles)
+    let (width, depth, height) = (r.max.x.to_f64() - r.min.x.to_f64(), r.max.y.to_f64() - r.min.y.to_f64(), r.max.z.to_f64() - r.min.z.to_f64())
+    let rim = settings.brim * 2.0
+    if width + rim > settings.bed_x || depth + rim > settings.bed_y || height > settings.bed_z {
+        fail .TooLarge { message: "The model is ${tenths(width)} x ${tenths(depth)} x ${tenths(height)} mm and the printer ${tenths(settings.bed_x)} x ${tenths(settings.bed_y)} x ${tenths(settings.bed_z)} mm. Turn it, make it in parts, or give the size of a larger printer in the settings." }
+    }
+    // The numbers would no longer fit, however small the model itself is.
+    for c in [r.min.x, r.min.y, r.min.z, r.max.x, r.max.y, r.max.z] { if std.f32.abs(c) > 10_000.0 { fail .TooLarge { message: "The model is too far from the middle of the bed." } } }
+    let count = std.f64.round(height / settings.layer).to_u64()
+    if count == 0 { fail .Nothing }
+    let pieces = 0.0
+    for t in triangles { pieces += 1.0 + (std.f32.max(t.a.z, std.f32.max(t.b.z, t.c.z)) - std.f32.min(t.a.z, std.f32.min(t.b.z, t.c.z))).to_f64() / settings.layer }
+    if pieces > 6_000_000.0 { fail .TooLarge { message: "The model has too many triangles for layers this thin. Use thicker layers or a simpler model." } }
+    // Cut in the middle of each layer.
+    let base = r.min.z.to_f64()
+    let outlines = bloodletter.sections(triangles, base + settings.layer / 2.0, settings.layer, count)
+    let below = if settings.supports { held(outlines, settings) } else { [flat.Region.none() for _ in 0..count] }
+    let shift = flat.pt(
+        bloodletter.um((settings.bed_x - r.min.x.to_f64() - r.max.x.to_f64()) / 2.0),
+        bloodletter.um((settings.bed_y - r.min.y.to_f64() - r.max.y.to_f64()) / 2.0),
+    )
+    bloodletter.Job { settings: settings.clone(), shift, outlines, below }
+}
+
+/// How many layers it has.
+pub fn bloodletter.Job.count(job: bloodletter.Job) -> u64 { job.outlines.len() }
+
+/// The plan for printing `layers`, which are all of the job's, in order.
+pub fn bloodletter.Job.plan(job: bloodletter.Job, move layers: Vec<bloodletter.Layer>) -> bloodletter.Plan fails { bloodletter.Error } {
+    let drawn = false
+    for l in layers { for p in l.paths { if p.kind == bloodletter.Kind.Outer { drawn = true } } }
+    if !drawn { fail .Nothing }
+    bloodletter.Plan { settings: job.settings.clone(), shift: job.shift, layers }
+}
+
+/// Plans one layer.
+pub fn bloodletter.Job.layer(job: bloodletter.Job, i: u64, mut memo: bloodletter.Memo) -> bloodletter.Layer {
+    let at = flat.pt(0, 0)
+    let paths: Vec<bloodletter.Path> = []
+    if i == 0 { rims(job.outlines[0].union(job.below[0]), job.settings, mut paths) }
+    supports(job.below[i], job.settings, i, mut paths)
+    let step = bloodletter.um(bloodletter.spacing(job.settings.line, job.settings.layer))
+    let (over, under) = shared(job.outlines, i, job.settings.shells, mut memo)
+    let angle = if i % 2 == 0 { std.f64.PI / 4.0 } else { -std.f64.PI / 4.0 }
+    let kept = 0.0
+    let islands = job.outlines[i].islands()
+    while !islands.is_empty() {
+        if paths.len() > 0 { at = end_of(paths[paths.len() - 1]) }
+        let island = take_nearest(mut islands, at)
+        let w = walled(island, job.settings, mut memo)
+        kept += w.kept
+        // The inner ones first, so that the outer one has something to hold on to.
+        for n in 0..w.walls.len() {
+            let k = w.walls.len() - 1 - n
+            for l in w.walls[k].loops { paths.push(bloodletter.Path { kind: if k == 0 { .Outer } else { .Inner }, closed: true, points: l.clone(), flow: w.flow }) }
+        }
+        for g in w.gaps { fill(g, angle, step.to_f64(), mut paths) }
+        let inner = w.inner
+        if inner.is_empty() { continue }
+        let open = inner.subtract(over).union(inner.subtract(under)).without_slivers(SLIVER)
+        // A skin holds on to what's beside it, a millimetre on every side.
+        let skin = if job.settings.infill > 0.99 { inner.clone() } else { open.offset(1_000).intersect(inner).without_slivers(SLIVER) }
+        for line in bloodletter.hatch(skin, angle, step.to_f64()) { paths.push(bloodletter.Path { kind: .Skin, closed: false, points: line.clone() }) }
+        if job.settings.infill >= 0.01 {
+            let rest = inner.subtract(skin).without_slivers(SLIVER)
+            let lines = match job.settings.pattern {
+                .Lines => bloodletter.hatch(rest, angle, step.to_f64() / job.settings.infill),
+                .Gyroid => bloodletter.gyroid(rest, (i.to_f64() + 0.5) * job.settings.layer * 1_000.0, step.to_f64() * 2.44 / job.settings.infill),
+            }
+            for line in lines { paths.push(bloodletter.Path { kind: .Infill, closed: false, points: line.clone() }) }
+        }
+    }
+    bloodletter.Layer { z: job.settings.layer * (i + 1).to_f64(), height: job.settings.layer, paths: ordered(move paths), lost: std.f64.max(job.outlines[i].area() - kept, 0.0) }
+}
+
+/// The walls of one island.
+priv struct Walled {
+    island: flat.Region
+    /// The lines' middles, the outer wall first.
+    walls: Vec<flat.Region>
+    /// The plastic for each line. An island that's about two lines wide all over gets just what
+    /// fills it.
+    flow: f64
+    /// Where the next wall doesn't fit between the last ones, thinner lines fill the middle.
+    gaps: Vec<flat.Region>
+    /// What's left inside, up to a little into the innermost wall.
+    inner: flat.Region
+    /// How many square millimetres are wide enough to print.
+    kept: f64
+}
+
+/// The length of all outlines, in mm.
+priv fn around(r: flat.Region) -> f64 {
+    let sum = 0.0
+    for l in r.loops { sum += length_of(l) + flat.apart(l[l.len() - 1], l[0]) }
+    sum / 1_000.0
+}
+
+/// Many islands are the same as in the layer below: then so are their walls.
+priv fn walled(island: flat.Region, settings: bloodletter.Settings, mut memo: bloodletter.Memo) -> Walled {
+    for w in memo.walled { if w.island == island { return w.clone() } }
+    let step = bloodletter.um(bloodletter.spacing(settings.line, settings.layer))
+    let half = bloodletter.um(settings.line / 2.0)
+    // An inner wall is only drawn where its two sides don't run into each other.
+    let room = step * 2 / 5
+    let walls: Vec<flat.Region> = [island.offset(-half)]
+    let gaps: Vec<flat.Region> = []
+    for k in 1..settings.walls.to_i64() {
+        let between = island.offset(-half - (k - 1) * step - step / 2)
+        if between.is_empty() { break }
+        let core = island.offset(-half - k * step - room)
+        walls.push(core.offset(room))
+        // `taken` is a little wider than the wall. Mostly there are no gaps, and the areas tell.
+        let taken = core.offset(room + step / 2 + 5)
+        if between.area() + around(between) * 0.005 - taken.area() < 0.03 { continue }
+        gaps.push(between.subtract(taken).offset(-GAP / 2).offset(GAP / 2))
+    }
+    let inner = island.offset(-half - (settings.walls.to_i64() - 1) * step - step / 2)
+    let kept = walls[0].offset(half + 10).intersect(island).area()
+    let flow = 1.0
+    if !walls[0].is_empty() && island.offset(-half - (step + GAP) / 2).is_empty() {
+        flow = std.f64.clamp(kept * 1_000.0 / (around(walls[0]) * step.to_f64()), 0.5, 1.2)
+        gaps = []
+    }
+    let out = Walled { island: island.clone(), walls, flow, gaps, inner, kept }
+    if memo.walled.len() >= KEPT { memo.walled = [] }
+    memo.walled.push(out.clone())
+    out
+}
+
+/// Fills gaps that are narrower than a line, with just the plastic that they take.
+priv fn fill(gaps: flat.Region, angle: f64, spacing: f64, mut paths: Vec<bloodletter.Path>) {
+    for gap in gaps.islands() {
+        let lines = bloodletter.hatch(gap, angle, spacing)
+        let long = 0.0
+        for l in lines { for i in 1..l.len() { long += flat.apart(l[i - 1], l[i]) } }
+        if long == 0.0 { continue }
+        // The area is in square millimetres, all else in micrometres.
+        let flow = std.f64.clamp(gap.area() * 1_000_000.0 / (long * spacing), 0.2, 1.0)
+        for l in lines { paths.push(bloodletter.Path { kind: .Skin, closed: false, points: l.clone(), flow }) }
+    }
+}
+
+priv fn tenths(x: f64) -> f64 { std.f64.round(x * 10.0) / 10.0 }
+
+/// What all of some neighbouring layers have in common, worked out for one layer and useful for
+/// the next. `runs[p]` has, by its first layer, what each run of 2 to the power of p + 1 shares.
+/// `walled` has the walls of the last islands.
+pub struct bloodletter.Memo { runs: Vec<Map<u64, flat.Region>>, last: u64, walled: Vec<Walled> }
+
+pub fn bloodletter.Memo.new() -> bloodletter.Memo { bloodletter.Memo { runs: [], last: 0, walled: [] } }
+
+/// What layers `from` up to `from` + 2^`power` have in common.
+priv fn run(outlines: [flat.Region], from: u64, power: u64, mut memo: bloodletter.Memo) -> flat.Region {
+    if power == 0 { return outlines[from].clone() }
+    if memo.runs[power - 1].lookup(from) is .Some(r) { return r.clone() }
+    let half: u64 = 1u64 << (power - 1)
+    let r = run(outlines, from, power - 1, mut memo).intersect(run(outlines, from + half, power - 1, mut memo))
+    memo.runs[power - 1].insert(from, r.clone())
+    r
+}
+
+/// What all of the `shells` layers above layer `i` have in common, and all of those below.
+priv fn shared(outlines: [flat.Region], i: u64, shells: u64, mut memo: bloodletter.Memo) -> (flat.Region, flat.Region) {
+    if shells == 0 { return (outlines[i].clone(), outlines[i].clone()) }
+    // The greatest run that fits. Two of them, which may overlap, make `shells`.
+    let power: u64 = 0
+    while (2u64 << power) <= shells { power += 1 }
+    let size = 1u64 << power
+    // Only a step to the next layer finds much of use, and then nothing far below is.
+    if i != memo.last + 1 || memo.runs.len() != power { memo.runs = [Map.new() for _ in 0..power] }
+    memo.last = i
+    if i > shells { for p in 0..power { let _ = memo.runs[p].remove(i - shells - 1) } }
+    let over = if i + shells >= outlines.len() { flat.Region.none() } else { run(outlines, i + 1, power, mut memo).intersect(run(outlines, i + 1 + shells - size, power, mut memo)) }
+    let under = if i < shells { flat.Region.none() } else { run(outlines, i - shells, power, mut memo).intersect(run(outlines, i - size, power, mut memo)) }
+    (over, under)
+}
+
+/// What of layer `i` hangs in the air: it reaches out farther over the layer below than plastic
+/// holds by itself. A slope hangs from about 63 degrees from upright, whatever the layers' height.
+priv fn hanging(outlines: [flat.Region], i: u64, layer: f64) -> flat.Region {
+    if i == 0 { return flat.Region.none() }
+    let reach = bloodletter.um(layer * 1.2)
+    let islands = outlines[i].subtract(outlines[i - 1].offset(reach)).without_slivers(bloodletter.um(layer * 0.8)).islands()
+    if islands.is_empty() { return flat.Region.none() }
+    let holds = outlines[i - 1].offset(reach + 40)
+    let out = flat.Region.none()
+    for island in islands {
+        if !is_bridge(island, holds) { for l in island.loops { out.loops.push(l.clone()) } }
+    }
+    out
+}
+
+/// Whether plastic spans a piece in the air: nowhere more than 5 mm from something that holds
+/// it, and either held all around whatever is loose, like the bottom of sunk lettering, or
+/// held at both ends of its lines, like a hinge's pin.
+priv fn is_bridge(island: flat.Region, holds: flat.Region) -> bool {
+    if !island.offset(-SPAN).is_empty() { return false }
+    let (held, loose): (Vec<flat.Pt>, Vec<flat.Pt>) = ([], [])
+    let longest = 0.0
+    let along = 0.0
+    for l in island.loops {
+        for i in 0..l.len() {
+            let (p, q) = (l[i], l[(i + 1) % l.len()])
+            let long = flat.apart(p, q)
+            // Long edges a millimetre at a time.
+            let pieces = std.f64.ceil(long / 1_000.0).to_i64()
+            for k in 0..pieces {
+                let middle = flat.pt(p.x + (q.x - p.x) * (2 * k + 1) / (2 * pieces), p.y + (q.y - p.y) * (2 * k + 1) / (2 * pieces))
+                if holds.contains(middle) { held.push(middle) } else {
+                    loose.push(middle)
+                    if long > longest {
+                        longest = long
+                        along = std.f64.atan2((q.y - p.y).to_f64(), (q.x - p.x).to_f64())
+                    }
+                }
+            }
+        }
+    }
+    if held.is_empty() { return false }
+    if loose.is_empty() || spans(island, holds, along) { return true }
+    for p in loose { if !amid(p, held) { return false } }
+    true
+}
+
+/// Whether `held` points lie on all sides of `p`, and near it.
+priv fn amid(p: flat.Pt, held: [flat.Pt]) -> bool {
+    let angles: Vec<f64> = []
+    for h in held { if h != p && flat.apart(p, h) <= SPAN.to_f64() { angles.push(std.f64.atan2((h.y - p.y).to_f64(), (h.x - p.x).to_f64())) } }
+    if angles.is_empty() { return false }
+    angles.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let widest = angles[0] + 2.0 * std.f64.PI - angles[angles.len() - 1]
+    for i in 1..angles.len() { widest = std.f64.max(widest, angles[i] - angles[i - 1]) }
+    // Half of a circle is free along a straight edge, and a little more beside a slope.
+    widest < std.f64.PI * 1.02
+}
+
+/// Whether most lines across the island at `angle` start and end on something that holds them,
+/// and are short enough.
+priv fn spans(island: flat.Region, holds: flat.Region, angle: f64) -> bool {
+    let (sin, cos) = std.f64.sin_cos(angle)
+    let (low, high) = (1.0e18f64, -1.0e18f64)
+    for l in island.loops {
+        for p in l {
+            let y = p.y.to_f64() * cos - p.x.to_f64() * sin
+            low = std.f64.min(low, y)
+            high = std.f64.max(high, y)
+        }
+    }
+    let step = std.f64.clamp((high - low) / 8.0, 20.0, 500.0)
+    let (good, all) = (0u64, 0u64)
+    let y = low + step / 2.0
+    while y < high {
+        let hits: Vec<f64> = []
+        for l in island.loops {
+            for i in 0..l.len() {
+                let (p, q) = (l[i], l[(i + 1) % l.len()])
+                let (py, qy) = (p.y.to_f64() * cos - p.x.to_f64() * sin, q.y.to_f64() * cos - q.x.to_f64() * sin)
+                if (py <= y) == (qy <= y) { continue }
+                let (px, qx) = (p.x.to_f64() * cos + p.y.to_f64() * sin, q.x.to_f64() * cos + q.y.to_f64() * sin)
+                hits.push(px + (qx - px) * (y - py) / (qy - py))
+            }
+        }
+        hits.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        let i: u64 = 1
+        while i < hits.len() {
+            all += 1
+            let end: fn(f64, f64, f64, f64) -> flat.Pt = { x, y, sin, cos => flat.moved(flat.pt(0, 0), x * cos - y * sin, x * sin + y * cos) }
+            if hits[i] - hits[i - 1] <= 2.4 * SPAN.to_f64() && holds.contains(end(hits[i - 1], y, sin, cos)) && holds.contains(end(hits[i], y, sin, cos)) { good += 1 }
+            i += 2
+        }
+        y += step
+    }
+    good * 10 >= all * 8 && all > 0
+}
+
+/// Half the length of a bridge that prints well, in micrometres.
+priv const SPAN: i64 = 5_000
+
+/// What to know before printing a model.
+@derive(Copy, std.Eq, std.Show)
+pub struct bloodletter.Advice {
+    /// What touches the bed, in square mm.
+    pub contact: f64
+    /// What hangs in the air and needs supports, in square mm over all layers.
+    pub hanging: f64
+    /// How high above the bed the first of that is, in mm.
+    pub from: f64
+    /// The middle of the largest piece of it, in the model's x and y, and its height above the bed.
+    pub at: (f64, f64, f64)
+}
+
+pub fn bloodletter.Job.advice(job: bloodletter.Job) -> bloodletter.Advice {
+    let (sum, from, most) = (0.0f64, 0.0f64, 0.0f64)
+    let at = (0.0f64, 0.0f64, 0.0f64)
+    for i in 1..job.outlines.len() {
+        let height = i.to_f64() * job.settings.layer
+        for piece in hanging(job.outlines, i, job.settings.layer).islands() {
+            let area = piece.area()
+            if sum == 0.0 { from = height }
+            sum += area
+            if area > most {
+                most = area
+                let (lo, hi) = piece.bounds()
+                at = ((lo.x + hi.x).to_f64() / 2_000.0, (lo.y + hi.y).to_f64() / 2_000.0, height)
+            }
+        }
+    }
+    bloodletter.Advice { contact: job.outlines[0].area(), hanging: sum, from, at }
+}
+
+/// How many cubic mm of the model are narrower than a line, and so wouldn't be printed: an
+/// estimate from every fourth layer.
+pub fn bloodletter.Job.thin(job: bloodletter.Job) -> f64 {
+    let half = bloodletter.um(job.settings.line / 2.0)
+    let (sum, last) = (0.0f64, 0.0f64)
+    for i in 0..job.outlines.len() {
+        let o = job.outlines[i]
+        if i % 4 == 0 && (i == 0 || o != job.outlines[i - 4]) { last = std.f64.max(o.area() - o.offset(-half).offset(half + 10).intersect(o).area(), 0.0) }
+        sum += last * job.settings.layer
+    }
+    sum
+}
+
+/// Where each layer has supports: under everything that reaches out farther than the layer
+/// below can carry, down to the bed or the model.
+priv fn held(outlines: [flat.Region], settings: bloodletter.Settings) -> Vec<flat.Region> {
+    let out: Vec<flat.Region> = [flat.Region.none() for _ in 0..outlines.len()]
+    let gap: i64 = 500
+    let now = flat.Region.none()
+    for k in 2..outlines.len() + 1 {
+        let i = outlines.len() - k
+        // One layer of air under the model, so that the supports come off. `i + 1` is that
+        // layer, and `i + 2` hangs over it.
+        if i + 2 < outlines.len() {
+            let over = hanging(outlines, i + 2, settings.layer)
+            if !over.is_empty() { now = now.union(over.offset(400)) }
+        }
+        let clear = now.subtract(outlines[i].offset(gap))
+        // Tidied only when it changes, or corners would get rounder with every layer.
+        if clear != now { now = clear.without_slivers(600).simplified(20) }
+        out[i] = now.clone()
+    }
+    out
+}
+
+/// Upright lines, easy to break off.
+priv fn supports(r: flat.Region, settings: bloodletter.Settings, layer: u64, mut paths: Vec<bloodletter.Path>) {
+    if r.is_empty() { return }
+    // The first layer is denser, to hold on to the bed.
+    let apart_ = if layer == 0 { 1_000.0 } else { 2_200.0 }
+    for line in bloodletter.hatch(r, 0.0, apart_) { paths.push(bloodletter.Path { kind: .Support, closed: false, points: line.clone() }) }
+    if layer == 0 { for l in r.offset(-bloodletter.um(settings.line / 2.0)).loops { paths.push(bloodletter.Path { kind: .Support, closed: true, points: l.clone() }) } }
+}
+
+/// The brim, or two rings around everything that get the plastic flowing.
+priv fn rims(r: flat.Region, settings: bloodletter.Settings, mut paths: Vec<bloodletter.Path>) {
+    let step = bloodletter.um(bloodletter.spacing(settings.line, settings.layer))
+    let rings = bloodletter.um(settings.brim) / step
+    let (count, gap) = if rings > 0 { (rings, step / 2) } else { (2i64, 3_000i64) }
+    for k in 0..count {
+        let ring = r.offset(gap + (count - 1 - k) * step)
+        // Around the outside only, or a brim would fill holes.
+        for l in ring.loops { if flat.twice_area(l) > 0 { paths.push(bloodletter.Path { kind: .Skirt, closed: true, points: l.clone() }) } }
+    }
+}
+
+priv fn end_of(p: bloodletter.Path) -> flat.Pt { if p.closed { p.points[0] } else { p.points[p.points.len() - 1] } }
+
+/// Takes out the island with the point nearest to `at`.
+priv fn take_nearest(mut islands: Vec<flat.Region>, at: flat.Pt) -> flat.Region {
+    let best: u64 = 0
+    let nearest = 1.0e18
+    for i in 0..islands.len() {
+        for p in islands[i].loops[0] {
+            if flat.apart(at, p) < nearest {
+                nearest = flat.apart(at, p)
+                best = i
+            }
+        }
+    }
+    islands.swap_remove(best) ?? flat.Region.none()
+}
+
+/// The paths with less travel between them: among neighbours of one kind the nearest is next,
+/// and each starts where it's best to.
+priv fn ordered(move paths: Vec<bloodletter.Path>) -> Vec<bloodletter.Path> {
+    let out: Vec<bloodletter.Path> = Vec.with_capacity(paths.len())
+    let at = flat.pt(0, 0)
+    let from: u64 = 0
+    while from < paths.len() {
+        let to = from + 1
+        while to < paths.len() && paths[to].kind == paths[from].kind { to += 1 }
+        let used: Vec<bool> = Vec.filled(to - from, false)
+        for _ in from..to {
+            let best: Option<u64> = .None
+            let nearest = 1.0e18
+            for i in from..to {
+                if used[i - from] { continue }
+                let p = paths[i]
+                let near = if p.closed { flat.apart(at, p.points[seam(p, at)]) } else { std.f64.min(flat.apart(at, p.points[0]), flat.apart(at, p.points[p.points.len() - 1])) }
+                if near < nearest {
+                    nearest = near
+                    best = .Some(i)
+                }
+            }
+            let .Some(i) = best else { break }
+            used[i - from] = true
+            let p = paths[i]
+            let n = p.points.len()
+            let points: Vec<flat.Pt> = Vec.with_capacity(n)
+            if p.closed {
+                let start = seam(p, at)
+                for k in 0..n { points.push(p.points[(start + k) % n]) }
+            } else {
+                let back = flat.apart(at, p.points[n - 1]) < flat.apart(at, p.points[0])
+                for k in 0..n { points.push(p.points[if back { n - 1 - k } else { k }]) }
+            }
+            let next = bloodletter.Path { kind: p.kind, closed: p.closed, points, flow: p.flow }
+            at = end_of(next)
+            out.push(next)
+        }
+        from = to
+    }
+    out
+}
+
+/// Where a ring starts. The outer wall's seam goes to the back, in line from layer to layer;
+/// others start where the nozzle is.
+priv fn seam(p: bloodletter.Path, at: flat.Pt) -> u64 {
+    let best: u64 = 0
+    for i in 1..p.points.len() {
+        let (q, b) = (p.points[i], p.points[best])
+        let better = if p.kind == bloodletter.Kind.Outer { q.y > b.y || (q.y == b.y && q.x > b.x) } else { flat.apart(at, q) < flat.apart(at, b) }
+        if better { best = i }
+    }
+    best
+}
