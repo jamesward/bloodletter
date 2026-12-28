@@ -138,27 +138,27 @@ priv fn meetings(c: Cutter, a: flat.Pt, b: flat.Pt) -> Vec<f64> {
 /// The parts of a line that are in the region.
 priv fn clipped(c: Cutter, line: [flat.Pt], mut out: Vec<Vec<flat.Pt>>) {
     let now: Vec<flat.Pt> = []
-    let inside_ = line.len() > 0 && holds(c, line[0])
-    if inside_ { now.push(line[0]) }
+    // Whether the piece before was in. Every piece is asked by its middle, never by an end: an end
+    // can lie on an outline, which `meetings` counts on neither side, and the line would go on
+    // outside as if it were in.
+    let inside_ = false
     for i in 1..line.len() {
         let (a, b) = (line[i - 1], line[i])
         let cuts = meetings(c, a, b)
         let from = 0.0
         for k in 0..cuts.len() + 1 {
             let to = if k < cuts.len() { cuts[k] } else { 1.0 }
-            if k > 0 || cuts.len() > 0 {
-                if to - from < 0.000001 { continue }
-                // Asked anew after every meeting, which may be only a touch.
-                let mid = (from + to) / 2.0
-                let (x, y) = ((b.x - a.x).to_f64(), (b.y - a.y).to_f64())
-                let is_in = holds(c, flat.moved(a, x * mid, y * mid))
-                if is_in && !inside_ { now.push(flat.moved(a, x * from, y * from)) }
-                if !is_in && inside_ {
-                    now.push(flat.moved(a, x * from, y * from))
-                    if now.len() >= 2 { out.push(std.mem.take(mut now)) } else { now = [] }
-                }
-                inside_ = is_in
+            if to - from < 0.000001 { continue }
+            let mid = (from + to) / 2.0
+            let (x, y) = ((b.x - a.x).to_f64(), (b.y - a.y).to_f64())
+            let is_in = holds(c, flat.moved(a, x * mid, y * mid))
+            if is_in && !inside_ { now.push(flat.moved(a, x * from, y * from)) }
+            if !is_in && inside_ {
+                let end = flat.moved(a, x * from, y * from)
+                if now.is_empty() || now[now.len() - 1] != end { now.push(end) }
+                if now.len() >= 2 { out.push(std.mem.take(mut now)) } else { now = [] }
             }
+            inside_ = is_in
             from = to
         }
         if inside_ { now.push(b) }
