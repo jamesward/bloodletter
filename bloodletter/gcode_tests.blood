@@ -19,3 +19,33 @@ test "the G-code written a piece at a time is the whole print's" {
 }
 
 priv fn corner_of(p: solid.Vec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
+
+/// How many digits `word` has after its point.
+priv fn decimals(word: str) -> u64 {
+    let (parts, last): (u64, u64) = (0, 0)
+    for p in word.split(".") {
+        parts += 1
+        last = p.len()
+    }
+    if parts == 2 { last } else { 0 }
+}
+
+test "the G-code gives positions to the micrometre and plastic to five places" {
+    let cube: Vec<stl.Triangle> = [stl.Triangle { a: corner_of(t[0]), b: corner_of(t[1]), c: corner_of(t[2]) } for t in solid.block(20.0, 20.0, 3.0).triangles()]
+    let gcode = bloodletter.plan(cube, bloodletter.Settings {})?.print().gcode
+    let (moves, lifts): (u64, u64) = (0, 0)
+    for line in gcode.lines() {
+        if line.starts_with("G1 Z") {
+            lifts += 1
+            for word in line.split(" ") { if word.starts_with("Z") { assert decimals(word) == 3 } }
+        }
+        if !line.starts_with("G1 X") { continue }
+        moves += 1
+        for word in line.split(" ") {
+            if word.starts_with("X") || word.starts_with("Y") { assert decimals(word) == 3 }
+            if word.starts_with("E") { assert decimals(word) == 5 && !word.starts_with("E-") }
+        }
+    }
+    assert moves > 100 && lifts > 10
+    assert gcode.contains("\nG1 Z0.200 F600\n") && gcode.contains("\nG1 Z0.400 F600\n")
+}

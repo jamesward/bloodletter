@@ -40,6 +40,13 @@ A mesh is whatever someone made it: the page slices files from anywhere, and a l
 - Allocations the page's script makes in the module are freed (`lent`).
 - The G-code goes to the page a piece at a time (`bloodletter.Writer`, `slice_gcode`), so the module never holds it whole.
 
+## Exceptions
+
+What stays ours though Blood has something near it (checked against Blood 0.0.26):
+
+- `plates.blood`'s `root`, a few lines of union-find, rather than `pkg/graph`'s `Components`: it joins parts while it sweeps their boxes, numbers each group by its first part, and keeps `bloodletter` free of another package.
+- `tenths` (`plan.blood`) rounds a length for messages and the `;Z:` comment, which interpolate an `f64`; std has no rounding to decimal places that returns a number.
+
 ## Maintenance routine
 
 `.factory/MAINTENANCE.md`, run by a scheduled routine.

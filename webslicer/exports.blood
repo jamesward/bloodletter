@@ -68,17 +68,6 @@ pub fn slice_plates(handle: u64) -> u32 { on(handle) { mut w => w.plates.to_u32(
 @export("slice_count")
 pub fn slice_count(handle: u64) -> u32 { on(handle) { mut w => if w.job is .Some(job) { job.count().to_u32() } else { 0 } } }
 
-priv fn number_of(kind: bloodletter.Kind) -> f32 {
-    match kind {
-        .Skirt => 0.0,
-        .Support => 1.0,
-        .Outer => 2.0,
-        .Inner => 3.0,
-        .Skin => 4.0,
-        .Infill => 5.0,
-    }
-}
-
 /// What `slice_layer` answers when the layer can't be planned. `slice_text` says why.
 priv const REFUSED: u32 = 0xffff_ffff
 
@@ -103,7 +92,7 @@ pub fn slice_layer(handle: u64, i: u32) -> u32 {
                     let (a, b) = (p.points[k - 1], p.points[k % n])
                     for v in [a.x, a.y, b.x, b.y] { numbers.push((v.to_f64() / 1_000.0).to_f32()) }
                     numbers.push(l.z.to_f32())
-                    numbers.push(number_of(p.kind))
+                    numbers.push(p.kind.tag().to_f32())
                 }
             }
             w.layers[i.to_u64()] = move l

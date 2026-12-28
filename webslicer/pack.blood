@@ -2,12 +2,10 @@
 /// path its kind, 1 if it's closed, its flow, how many points it has, and their x and y.
 namespace webslicer
 
-priv const KINDS: [bloodletter.Kind; 6] = [.Skirt, .Support, .Outer, .Inner, .Skin, .Infill]
-
 priv fn packed(l: bloodletter.Layer) -> Vec<f64> {
     let out: Vec<f64> = [l.z, l.height, l.lost]
     for p in l.paths {
-        out.push(number_of(p.kind).to_f64())
+        out.push(p.kind.tag().to_f64())
         out.push(if p.closed { 1.0 } else { 0.0 })
         out.push(p.flow)
         out.push(p.points.len().to_f64())
@@ -25,12 +23,13 @@ priv fn unpacked(data: [f64]) -> Option<bloodletter.Layer> {
     let paths: Vec<bloodletter.Path> = []
     let at: u64 = 3
     while at < data.len() {
-        if at + 4 > data.len() || data[at] < 0.0 || data[at] >= 6.0 || data[at + 3] < 0.0 { return .None }
+        if at + 4 > data.len() || data[at] < 0.0 || data[at + 3] < 0.0 { return .None }
+        let kind = bloodletter.Kind.at(data[at].to_u64())?
         let n = data[at + 3].to_u64()
         if n > (data.len() - at - 4) / 2 { return .None }
         let from = at + 4
         paths.push(bloodletter.Path {
-            kind: KINDS[data[at].to_u64()],
+            kind,
             closed: data[at + 1] == 1.0,
             flow: data[at + 2],
             points: [flat.pt(data[from + k * 2].to_i64(), data[from + k * 2 + 1].to_i64()) for k in 0..n],
@@ -52,4 +51,13 @@ test "a layer comes out as it went in, and anything else is refused" {
     assert unpacked(data[0..data.len() - 1]).is_none()
     assert unpacked([0.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0]).is_none()
     assert unpacked([0.0, 0.0, 0.0 / 0.0]).is_none()
+    assert unpacked([0.0, 0.0, 0.0, 6.0, 0.0, 1.0, 0.0]).is_none()
+}
+
+test "the page's numbers for the kinds of path" {
+    // `slicer.js` colours a path by these.
+    assert [k.tag() for k in bloodletter.Kind.values()] == [0u64, 1u64, 2u64, 3u64, 4u64, 5u64]
+    assert bloodletter.Kind.Skirt.tag() == 0 && bloodletter.Kind.Support.tag() == 1 && bloodletter.Kind.Outer.tag() == 2
+    assert bloodletter.Kind.Inner.tag() == 3 && bloodletter.Kind.Skin.tag() == 4 && bloodletter.Kind.Infill.tag() == 5
+    assert bloodletter.Kind.at(5) == .Some(bloodletter.Kind.Infill) && bloodletter.Kind.at(6).is_none()
 }
