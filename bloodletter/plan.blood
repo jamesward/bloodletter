@@ -64,18 +64,18 @@ priv fn gyroid_points(width: f64, depth: f64, s: bloodletter.Settings) -> f64 {
 /// The work that slicing a model may do in its operations on outlines (`flat.Work`): cutting it
 /// up and finding its supports, all of its layers in one `Memo`, and its advice may each do this
 /// much, about a minute and a half, and each layer of them about five seconds' of it. A model
-/// that prints needs about a million a layer.
-pub const bloodletter.WORK: u64 = 4_000_000_000
+/// that prints needs a few million a layer.
+pub const bloodletter.WORK: u64 = 8_000_000_000
 
 /// What a job is refused with when it runs out of work.
 priv fn too_intricate() -> bloodletter.Error {
     .TooLarge { message: "The model has too much detail to slice. Simplify it, or check that its surface is closed." }
 }
 
-/// The most work for one layer, about five seconds. It bounds the memory too: a few hundred
-/// megabytes, as the memory of an operation in `flat` grows faster than its work when it does
-/// much.
-priv const LAYER: u64 = 200_000_000
+/// The most work for one layer, about five seconds, as much as `flat.WORK`. It bounds the memory
+/// too: a few hundred megabytes, as an operation in `flat` holds at most a few bytes for each
+/// step of its work.
+priv const LAYER: u64 = 400_000_000
 
 /// The work for one layer: what's left, up to `LAYER`.
 priv fn part_of(work: flat.Work) -> flat.Work { flat.Work { left: std.num.min(work.left, LAYER) } }

@@ -5,8 +5,8 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "6a960c17cb20e576848ed1b93f3a690a8e769405"
-      hash: "blake3:26a786580ac64d0cded7c1b91f842bf1787c49102870bad2511f3d90b6c0168f"
+      commit: "db3edc619ec11405d5edf0595c88f3398b3c62bc"
+      hash: "blake3:90f5bbeb0714630cf5f1163c10aba35e3317e8240faabfaad634a80b49992b9f"
       path: "flat"
     }
     LockedDep {
@@ -14,8 +14,8 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "6a960c17cb20e576848ed1b93f3a690a8e769405"
-      hash: "blake3:bd0ad752c15acbb0ae1b9f060307ec4e64cc7fb0b68db558d9d877c717d3356c"
+      commit: "db3edc619ec11405d5edf0595c88f3398b3c62bc"
+      hash: "blake3:84a428d953af7bb310b70493e34f3ed0f666a4e06a1f322d4635d70ffb652c6c"
       path: "solid"
       deps: ["flat"]
       test_only: true
@@ -25,7 +25,7 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "6a960c17cb20e576848ed1b93f3a690a8e769405"
+      commit: "db3edc619ec11405d5edf0595c88f3398b3c62bc"
       hash: "blake3:e3ac04854e903cd7dbfb0359cbc8792b30b9ffdb1415d859172eeaf978a6f62c"
       path: "stl"
     }

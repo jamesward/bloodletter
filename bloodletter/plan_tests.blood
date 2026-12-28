@@ -249,3 +249,37 @@ test "a wide brim around many posts takes little work" {
     let first = job.layer(0, mut memo)?
     assert first.paths.any { p => p.kind == bloodletter.Kind.Skirt }
 }
+
+/// A ring as wide as `r` with a tooth `teeth` deep at every other of its `n` corners.
+priv fn jagged(n: u64, r: f64, teeth: f64) -> Vec<stl.Point> {
+    let ring: Vec<stl.Point> = []
+    for i in 0..n {
+        let (a, out) = (i.to_f64() * 2.0 * std.f64.PI / n.to_f64(), r - (i % 2).to_f64() * teeth)
+        ring.push(stl.Point { x: (std.f64.cos(a) * out).to_f32(), y: (std.f64.sin(a) * out).to_f32(), z: 0.0 })
+    }
+    ring
+}
+
+priv fn at(p: stl.Point, z: f32) -> stl.Point { stl.Point { x: p.x, y: p.y, z } }
+
+test "a layer of a tube with thousands of teeth on its walls slices" {
+    // One layer between two jagged rings, a gear's worth of detail many times over.
+    let (outer, inner) = (jagged(2_000, 100.0, 0.3), jagged(2_000, 90.3, 0.3))
+    let tube: Vec<stl.Triangle> = []
+    for i in 0..2_000u64 {
+        let k = (i + 1) % 2_000
+        let (a, b, c, d) = (outer[i], outer[k], inner[k], inner[i])
+        tube.push(stl.Triangle { a: at(a, 0.0), b: at(b, 0.0), c: at(b, 0.2) })
+        tube.push(stl.Triangle { a: at(a, 0.0), b: at(b, 0.2), c: at(a, 0.2) })
+        tube.push(stl.Triangle { a: at(c, 0.0), b: at(d, 0.0), c: at(d, 0.2) })
+        tube.push(stl.Triangle { a: at(c, 0.0), b: at(d, 0.2), c: at(c, 0.2) })
+        tube.push(stl.Triangle { a: at(a, 0.2), b: at(b, 0.2), c: at(c, 0.2) })
+        tube.push(stl.Triangle { a: at(a, 0.2), b: at(c, 0.2), c: at(d, 0.2) })
+        tube.push(stl.Triangle { a: at(d, 0.0), b: at(c, 0.0), c: at(b, 0.0) })
+        tube.push(stl.Triangle { a: at(d, 0.0), b: at(b, 0.0), c: at(a, 0.0) })
+    }
+    let job = bloodletter.prepare(tube, bloodletter.Settings {})?
+    let memo = bloodletter.Memo.new()
+    let layer = job.layer(0, mut memo)?
+    assert count(layer, bloodletter.Kind.Outer) == 2
+}
