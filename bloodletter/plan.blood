@@ -49,6 +49,18 @@ priv const KEPT: u64 = 24
 /// How far apart lines lie that are `line` wide and `height` high: their round sides overlap.
 pub fn bloodletter.spacing(line: f64, height: f64) -> f64 { line - height * (1.0 - std.f64.PI / 4.0) }
 
+/// The most points of the grid that `bloodletter.gyroid` works out for a layer: about 40 bytes
+/// a point.
+priv const GYROID_POINTS: f64 = 5_000_000.0
+
+/// How many points that grid has at most, for a model `width` by `depth` mm.
+priv fn gyroid_points(width: f64, depth: f64, s: bloodletter.Settings) -> f64 {
+    // With less infill there's none, and with more it's all skin.
+    if s.pattern != bloodletter.Pattern.Gyroid || s.infill < 0.01 || s.infill > 0.99 { return 0.0 }
+    let step = bloodletter.spacing(s.line, s.layer) * 2.44 / s.infill / 10.0
+    (width / step + 4.0) * (depth / step + 4.0)
+}
+
 /// The whole print in one go.
 pub fn bloodletter.plan(triangles: [stl.Triangle], settings: bloodletter.Settings) -> bloodletter.Plan fails { bloodletter.Error } {
     let job = bloodletter.prepare(triangles, settings)?
@@ -59,6 +71,12 @@ pub fn bloodletter.plan(triangles: [stl.Triangle], settings: bloodletter.Setting
 
 pub fn bloodletter.prepare(triangles: [stl.Triangle], settings: bloodletter.Settings) -> bloodletter.Job fails { bloodletter.Error } {
     settings.check()?
+    // `stl.decode` refuses these, but triangles needn't come from a file.
+    for t in triangles {
+        for p in [t.a, t.b, t.c] {
+            if !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) || !std.f32.is_finite(p.z) { fail .TooLarge { message: "The model has a coordinate that isn't a number." } }
+        }
+    }
     let r = stl.report(triangles)
     let (width, depth, height) = (r.max.x.to_f64() - r.min.x.to_f64(), r.max.y.to_f64() - r.min.y.to_f64(), r.max.z.to_f64() - r.min.z.to_f64())
     let rim = settings.brim * 2.0
@@ -67,6 +85,7 @@ pub fn bloodletter.prepare(triangles: [stl.Triangle], settings: bloodletter.Sett
     }
     // The numbers would no longer fit, however small the model itself is.
     for c in [r.min.x, r.min.y, r.min.z, r.max.x, r.max.y, r.max.z] { if std.f32.abs(c) > 10_000.0 { fail .TooLarge { message: "The model is too far from the middle of the bed." } } }
+    if gyroid_points(width, depth, settings) > GYROID_POINTS { fail .TooLarge { message: "Gyroid infill this dense is too much for a model this wide. Use less infill, or the lines pattern." } }
     let count = std.f64.round(height / settings.layer).to_u64()
     if count == 0 { fail .Nothing }
     let pieces = 0.0
@@ -74,7 +93,7 @@ pub fn bloodletter.prepare(triangles: [stl.Triangle], settings: bloodletter.Sett
     if pieces > 6_000_000.0 { fail .TooLarge { message: "The model has too many triangles for layers this thin. Use thicker layers or a simpler model." } }
     // Cut in the middle of each layer.
     let base = r.min.z.to_f64()
-    let outlines = bloodletter.sections(triangles, base + settings.layer / 2.0, settings.layer, count)
+    let outlines = bloodletter.sections(triangles, base + settings.layer / 2.0, settings.layer, count)?
     let below = if settings.supports { held(outlines, settings) } else { [flat.Region.none() for _ in 0..count] }
     let shift = flat.pt(
         bloodletter.um((settings.bed_x - r.min.x.to_f64() - r.max.x.to_f64()) / 2.0),

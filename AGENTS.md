@@ -30,6 +30,17 @@ blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o
 - The README's example has its test in `bloodletter/readme_tests.blood`.
 - Keep `blood lint` free of findings.
 
+## Hostile input
+
+A mesh is whatever someone made it: the page slices files from anywhere, and a library caller may too. Keep:
+
+- `bloodletter.sections` counts a layer's strip entries before `flat.resolve` (`ENTRIES`), as `flat.resolve` makes its strips. Check the count against `flat` when `blood-solid` moves.
+- `bloodletter.prepare` refuses coordinates that aren't numbers, and caps the gyroid's grid (`GYROID_POINTS`).
+- `bloodletter.plates` lays out at most 10,000 loose parts (`PARTS`).
+- Allocations the page's script makes in the module are freed (`lent`).
+
+Still open: the time and memory to cut and offset intricate outlines (in `flat`), and no cap on the size of the G-code.
+
 ## Maintenance routine
 
 `.factory/MAINTENANCE.md`, run by a scheduled routine.

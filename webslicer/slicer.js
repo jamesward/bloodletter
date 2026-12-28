@@ -80,7 +80,13 @@ async function slice(data) {
     done++
     if (performance.now() - told > 60) { postMessage({ done, of: count }); told = performance.now() }
   }
-  take = ({ i, numbers, packed }) => { if (x.slice_put(work, i, copyIn(packed), packed.length)) add(i, numbers) }
+  take = ({ i, numbers, packed }) => {
+    const put = lent(packed.byteLength, at => {
+      new Float64Array(x.memory.buffer, at, packed.length).set(packed)
+      return x.slice_put(work, i, at, packed.length)
+    })
+    if (put) add(i, numbers)
+  }
   early.forEach(take)
   for (const i of own(0, of, count)) {
     add(i, plan(work, i))
