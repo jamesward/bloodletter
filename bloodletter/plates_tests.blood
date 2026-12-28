@@ -1,0 +1,76 @@
+namespace bloodletter
+
+/// A bed of 100 x 100 mm.
+priv fn small_bed() -> bloodletter.Settings { bloodletter.Settings { bed_x: 100.0, bed_y: 100.0 } }
+
+priv fn box_of(triangles: [stl.Triangle]) -> (f64, f64) {
+    let r = stl.report(triangles)
+    ((r.max.x - r.min.x).to_f64(), (r.max.y - r.min.y).to_f64())
+}
+
+test "plates: a model that fits is one plate, as it is" {
+    let m = mesh(solid.block(30.0, 30.0, 10.0).union(solid.block(30.0, 30.0, 10.0).translate(50.0, 0.0, 0.0)))
+    let plates = bloodletter.plates(m, small_bed())?
+    assert plates.len() == 1 && plates[0].len() == m.len()
+    assert stl.report(plates[0]).min == stl.report(m).min
+}
+
+test "plates: parts laid out wider than the bed go on as few plates as hold them, each on its own spot" {
+    // Four parts of 40 x 40 in a row 220 mm long: two rows of two fit a bed of 100.
+    let parts = solid.union_all([solid.block(40.0, 40.0, 10.0).translate(i.to_f64() * 60.0, 0.0, 0.0) for i in 0..4u64])
+    let plates = bloodletter.plates(mesh(parts), small_bed())?
+    assert plates.len() == 1
+    let (w, d) = box_of(plates[0])
+    assert w <= 100.0 && d <= 100.0 && stl.parts(plates[0]).len() == 4
+    // Nothing overlaps, and they're `APART` from each other.
+    let boxes = [stl.report([plates[0][i] for i in p]) for p in stl.parts(plates[0])]
+    for a in 0..boxes.len() { for b in (a + 1)..boxes.len() {
+        let apart_x = boxes[a].max.x + 4.9f32 < boxes[b].min.x || boxes[b].max.x + 4.9f32 < boxes[a].min.x
+        let apart_y = boxes[a].max.y + 4.9f32 < boxes[b].min.y || boxes[b].max.y + 4.9f32 < boxes[a].min.y
+        assert apart_x || apart_y
+    } }
+    // Six of 60 x 60 need a plate each on a bed of 100.
+    let big = solid.union_all([solid.block(60.0, 60.0, 5.0).translate(i.to_f64() * 70.0, 0.0, 0.0) for i in 0..6u64])
+    let plates = bloodletter.plates(mesh(big), small_bed())?
+    assert plates.len() == 6 && [stl.parts(p).len() for p in plates] == [1, 1, 1, 1, 1, 1]
+}
+
+test "plates: parts that move printed in place, and one inside another, stay together where they are" {
+    // A ring with a pin in it, 0.4 mm apart, and three blocks far beside them that make it all too wide.
+    let ring = solid.cylinder(12.0, 6.0).subtract(solid.cylinder(8.0, 8.0).translate(0.0, 0.0, -1.0))
+    let pin = solid.cylinder(7.6, 6.0)
+    let blocks = [solid.block(40.0, 40.0, 6.0).translate(60.0 + i.to_f64() * 60.0, 0.0, 0.0) for i in 0..3u64]
+    let plates = bloodletter.plates(mesh(solid.union_all([ring, pin, solid.union_all(blocks)])), small_bed())?
+    let total: u64 = 0
+    let nested: u64 = 0
+    for p in plates {
+        let (w, d) = box_of(p)
+        assert w <= 100.0 && d <= 100.0
+        let boxes = [stl.report([p[i] for i in part]) for part in stl.parts(p)]
+        total += boxes.len()
+        // The pin is still in the middle of the ring.
+        for a in boxes { for b in boxes {
+            if a.max.x - a.min.x > b.max.x - b.min.x + 1.0f32 && std.f32.abs(a.min.x + a.max.x - b.min.x - b.max.x) < 0.01f32 && std.f32.abs(a.min.y + a.max.y - b.min.y - b.max.y) < 0.01f32 { nested += 1 }
+        } }
+    }
+    assert total == 5 && nested == 1
+}
+
+test "plates: a part is turned a quarter to fit, and still faces outward" {
+    // 30 x 95 doesn't fit across a bed of 100 x 60, but turned it does.
+    let s = bloodletter.Settings { bed_x: 100.0, bed_y: 60.0 }
+    let m = mesh(solid.block(30.0, 95.0, 5.0).union(solid.block(30.0, 95.0, 5.0).translate(0.0, 200.0, 0.0)))
+    let plates = bloodletter.plates(m, s)?
+    for p in plates {
+        let (w, d) = box_of(p)
+        assert w <= 100.0 && d <= 60.0
+        assert stl.report(p).volume > 0.0
+    }
+    assert std.f64.abs(stl.report(plates[0]).volume - 30.0 * 95.0 * 5.0) < 1.0
+}
+
+test "plates: a part larger than the bed whichever way is refused, and says so" {
+    let m = mesh(solid.block(120.0, 120.0, 5.0).union(solid.block(10.0, 10.0, 5.0).translate(200.0, 0.0, 0.0)))
+    let said = match try bloodletter.plates(m, small_bed()) { .Ok(_) => "", .Err(e) => e.message() }
+    assert said.contains("A part is 120.0 x 120.0 mm")
+}

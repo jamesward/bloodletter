@@ -18,7 +18,7 @@ blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o
 
 ## Layout
 
-- `bloodletter/`: `section.blood` (cutting), `fill.blood` (lines, gyroid), `plan.blood` (`bloodletter.Job`: paths of each layer, supports, advice), `gcode.blood`, `settings.blood`.
+- `bloodletter/`: `section.blood` (cutting), `fill.blood` (lines, gyroid), `plan.blood` (`bloodletter.Job`: paths of each layer, supports, advice), `plates.blood` (a model laid out on as few plates as the bed takes), `gcode.blood`, `settings.blood`.
 - `webslicer/`: `slicer.js`, the page's worker, and the module it calls, built to `slicer.wasm`, which isn't committed.
 - `flat` (polygons in whole micrometres), `stl` (`stl.Triangle` is what the slicer takes) and `solid` (the shapes in the tests, and only there) come from `jamesward/blood-solid`. `blood pkg update` takes its newest commit.
 

@@ -1,6 +1,7 @@
 // A worker that slices: slicer.wasm (from webslicer/, in Blood) does it, layer by layer, so
-// that the page stays quick and hears how far it is. It takes one {file, settings} and answers
-// with {done, of} for each step, and at the end {segments, ends, summary, gcode} or {error}.
+// that the page stays quick and hears how far it is. It takes one {file, settings, plate} and answers
+// with {done, of} for each step, and at the end {segments, ends, summary, gcode, plates} or {error}.
+// `plate` is from 0, and `plates` is how many the model is for this printer.
 // It starts more workers like itself, which get a `share` too: of every `of` blocks
 // of layers they plan the one with number `mine`, and send each layer back.
 let x
@@ -24,13 +25,13 @@ const taken = (Kind, count, fill) => lent(count * Kind.BYTES_PER_ELEMENT, at => 
 const text = work => taken(Uint8Array, x.slice_text_len(work), (at, n) => x.slice_text(work, at, n))
 
 /** Loads the module and cuts the model. */
-async function begin({ file, settings }) {
+async function begin({ file, settings, plate = 0 }) {
   const { instance } = await WebAssembly.instantiateStreaming(fetch('/slicer.wasm'), {})
   x = instance.exports
   x.__wasm_call_ctors()
   const stl = new Uint8Array(file), wanted = new TextEncoder().encode(JSON.stringify(settings))
-  const work = x.slice_start(copyIn(stl), stl.length, copyIn(wanted), wanted.length)
-  return { work, count: x.slice_count(work) }
+  const work = x.slice_start(copyIn(stl), stl.length, copyIn(wanted), wanted.length, plate)
+  return { work, count: x.slice_count(work), plates: x.slice_plates(work) }
 }
 
 /** Layers in a block. A layer is quicker to plan right after the one below it. */
@@ -72,7 +73,7 @@ async function slice(data) {
   const early = [], parts = []
   let take = m => early.push(m), done = 0, told = 0
   const helping = helpers(data, of, m => take(m))
-  const { work, count } = await begin(data)
+  const { work, count, plates } = await begin(data)
   if (!count) return { error: new TextDecoder().decode(text(work)) || 'out of memory' }
   const add = (i, numbers) => {
     parts[i] = numbers
@@ -94,7 +95,7 @@ async function slice(data) {
   const line = out.indexOf(10), ends = new Uint32Array(count), segments = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
   let at = 0
   parts.forEach((p, i) => { segments.set(p, at); at += p.length; ends[i] = at / 6 })
-  return { segments, ends, summary: JSON.parse(new TextDecoder().decode(out.subarray(0, line))), gcode: out.slice(line + 1) }
+  return { segments, ends, summary: JSON.parse(new TextDecoder().decode(out.subarray(0, line))), gcode: out.slice(line + 1), plates }
 }
 
 onmessage = async e => {

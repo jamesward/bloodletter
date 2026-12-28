@@ -12,20 +12,26 @@ priv struct Work {
     packed: Vec<f64>
     memo: bloodletter.Memo
     text: str
+    /// How many plates the model is for this printer (`bloodletter.plates`).
+    plates: u64
 }
 
 /// What the page shows of a finished print.
 @derive(Copy, std.Json)
 priv struct Summary { layers: u64, seconds: f64, filament_mm: f64, grams: f64, contact: f64, hanging: f64, hanging_from: f64, lost: f64 }
 
-/// Starts slicing an STL file. `settings` is `bloodletter.Settings` as JSON. When the answer isn't
-/// ready to go on, `slice_count` is 0 and `slice_text` says why.
+/// Starts slicing plate `plate` (from 0) of an STL file. `settings` is `bloodletter.Settings` as
+/// JSON. When the answer isn't ready to go on, `slice_count` is 0 and `slice_text` says why.
+/// `slice_plates` says how many plates there are.
 @export("slice_start")
-pub fn slice_start(file: [u8], settings: [u8]) -> u64 {
-    let work = Work { job: .None, layers: [], numbers: [], packed: [], memo: bloodletter.Memo.new(), text: "" }
+pub fn slice_start(file: [u8], settings: [u8], plate: u32) -> u64 {
+    let work = Work { job: .None, layers: [], numbers: [], packed: [], memo: bloodletter.Memo.new(), text: "", plates: 0 }
     try {
         let wanted = std.json.decode<bloodletter.Settings>(std.bytes.to_str(settings)?)?
-        let job = bloodletter.prepare(stl.decode(file)?, wanted)?
+        let plates = bloodletter.plates(stl.decode(file)?, wanted)?
+        work.plates = plates.len()
+        if plate.to_u64() >= plates.len() { fail bloodletter.Error.Setting { message: "There's no plate ${plate.to_u64() + 1}: the model has ${plates.len()}." } }
+        let job = bloodletter.prepare(plates[plate.to_u64()], wanted)?
         work.layers = [bloodletter.Layer { z: 0.0, height: 0.0, paths: [], lost: 0.0 } for _ in 0..job.count()]
         work.job = .Some(move job)
     } catch {
@@ -50,6 +56,10 @@ priv fn on(handle: u64, change: |mut Work| -> u32) -> u32 {
     std.hot.box_put<Work>(handle, move w)
     n
 }
+
+/// How many plates the model is, 0 when it can't be sliced.
+@export("slice_plates")
+pub fn slice_plates(handle: u64) -> u32 { on(handle) { mut w => w.plates.to_u32() } }
 
 /// How many layers there will be.
 @export("slice_count")

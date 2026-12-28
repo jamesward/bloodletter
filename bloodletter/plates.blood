@@ -1,0 +1,147 @@
+/// A model as plates for a printer: what fits on the bed together, so that the model needn't know
+/// the bed. A model that fits as it is stays as it is. Otherwise its loose parts are laid out anew,
+/// in as few plates as they fit on, each part as it stands, turned only about z.
+namespace bloodletter
+
+/// Parts whose boxes are closer than this, in mm, stay together on one plate, where they are:
+/// those that move printed in place (hinges, chains, a ball in a cage) and whatever stands inside of
+/// another.
+pub const bloodletter.TOGETHER: f64 = 2.0
+/// The room in mm between what's laid out on a plate, and around it.
+pub const bloodletter.APART: f64 = 5.0
+
+/// What stays together: its triangles, and its box.
+priv struct Group { triangles: Vec<stl.Triangle>, min: stl.Point, max: stl.Point }
+
+priv fn Group.width(g: Group) -> f64 { (g.max.x - g.min.x).to_f64() }
+priv fn Group.depth(g: Group) -> f64 { (g.max.y - g.min.y).to_f64() }
+
+/// Where a group goes: the corner of its box on the plate, and whether it's turned a quarter.
+@derive(Copy)
+priv struct Spot { x: f64, y: f64, turned: bool }
+
+/// A plate being filled: rows from the front, each as deep as the deepest in it.
+priv struct Filling { placed: Vec<(u64, Spot)>, row_y: f64, row_x: f64, row_depth: f64 }
+
+/// The plates for `triangles` on the printer of `settings`. One plate holds the model as it is when
+/// it fits the bed. Fails when a part is larger than the bed whichever way it's turned.
+pub fn bloodletter.plates(triangles: [stl.Triangle], settings: bloodletter.Settings) -> Vec<Vec<stl.Triangle>> fails { bloodletter.Error } {
+    settings.check()?
+    let rim = settings.brim * 2.0
+    let whole = stl.report(triangles)
+    if (whole.max.x - whole.min.x).to_f64() + rim <= settings.bed_x && (whole.max.y - whole.min.y).to_f64() + rim <= settings.bed_y {
+        return [triangles.to_vec()]
+    }
+    let groups = groups_of(triangles)
+    let (bed_x, bed_y) = (settings.bed_x - rim, settings.bed_y - rim)
+    for g in groups {
+        let (w, d) = (g.width(), g.depth())
+        if !((w <= bed_x && d <= bed_y) || (d <= bed_x && w <= bed_y)) {
+            fail .TooLarge { message: "A part is ${tenths(w)} x ${tenths(d)} mm and the printer's bed ${tenths(settings.bed_x)} x ${tenths(settings.bed_y)} mm. Turn it, make it in parts, or give the size of a larger printer in the settings." }
+        }
+    }
+    // The deepest first, as rows hold best what's alike.
+    let order = [i for i in 0..groups.len()]
+    order.sort_by { a, b => if lying_depth(groups[a], bed_x) > lying_depth(groups[b], bed_x) { .Less } else if lying_depth(groups[a], bed_x) < lying_depth(groups[b], bed_x) { .Greater } else { a.cmp(b) } }
+    let plates: Vec<Filling> = []
+    for i in order {
+        let placed = false
+        for k in 0..plates.len() { if !placed && put(mut plates[k], i, groups[i], bed_x, bed_y) { placed = true } }
+        if !placed {
+            let f = Filling { placed: [], row_y: 0.0, row_x: 0.0, row_depth: 0.0 }
+            let _ = put(mut f, i, groups[i], bed_x, bed_y)
+            plates.push(move f)
+        }
+    }
+    [laid_out(groups, f.placed) for f in plates]
+}
+
+/// How deep a group is as it's laid out: its long side along x, if that fits.
+priv fn lying_depth(g: Group, bed_x: f64) -> f64 {
+    let (w, d) = (g.width(), g.depth())
+    if d > w && d <= bed_x { w } else { d }
+}
+
+/// Puts group `i` in the current row of `f`, or in a new row behind it. `false` when it doesn't fit.
+priv fn put(mut f: Filling, i: u64, g: Group, bed_x: f64, bed_y: f64) -> bool {
+    let (w, d) = (g.width(), g.depth())
+    let turned = d > w && d <= bed_x || w > bed_x
+    let (lw, ld) = if turned { (d, w) } else { (w, d) }
+    let gap = if f.placed.is_empty() { 0.0 } else { bloodletter.APART }
+    if f.row_x + gap + lw <= bed_x && f.row_y + ld <= bed_y {
+        f.placed.push((i, Spot { x: f.row_x + gap, y: f.row_y, turned }))
+        f.row_x += gap + lw
+        f.row_depth = std.f64.max(f.row_depth, ld)
+        return true
+    }
+    let next_y = f.row_y + f.row_depth + bloodletter.APART
+    if f.placed.is_empty() || next_y + ld > bed_y || lw > bed_x { return false }
+    f.row_y = next_y
+    f.placed.push((i, Spot { x: 0.0, y: f.row_y, turned }))
+    f.row_x = lw
+    f.row_depth = ld
+    true
+}
+
+/// The triangles of a plate: each group moved to its spot, and down onto the bed.
+priv fn laid_out(groups: [Group], placed: [(u64, Spot)]) -> Vec<stl.Triangle> {
+    let out: Vec<stl.Triangle> = []
+    for (i, spot) in placed {
+        let g = groups[i]
+        for t in g.triangles {
+            out.push(stl.Triangle { a: moved(g, spot, t.a), b: moved(g, spot, t.b), c: moved(g, spot, t.c) })
+        }
+    }
+    out
+}
+
+/// A corner of `g` where `spot` puts it. Turned a quarter about z, x becomes y and y becomes -x:
+/// a turn, not a mirror, so the triangles still face outward.
+priv fn moved(g: Group, spot: Spot, p: stl.Point) -> stl.Point {
+    let (x, y) = ((p.x - g.min.x).to_f64(), (p.y - g.min.y).to_f64())
+    let z = p.z - g.min.z
+    if spot.turned { stl.Point { x: (spot.x + (g.depth() - y)).to_f32(), y: (spot.y + x).to_f32(), z } }
+    else { stl.Point { x: (spot.x + x).to_f32(), y: (spot.y + y).to_f32(), z } }
+}
+
+/// The loose parts, joined where their boxes come within `TOGETHER` of each other.
+priv fn groups_of(triangles: [stl.Triangle]) -> Vec<Group> {
+    let parts = stl.parts(triangles)
+    let boxes = [stl.report([triangles[i] for i in p]) for p in parts]
+    // Each part points to another of its group, the last to itself.
+    let up = [i for i in 0..parts.len()]
+    for a in 0..parts.len() {
+        for b in (a + 1)..parts.len() {
+            if near(boxes[a], boxes[b]) {
+                let (ra, rb) = (root(mut up, a), root(mut up, b))
+                up[std.num.max(ra, rb)] = std.num.min(ra, rb)
+            }
+        }
+    }
+    let out: Vec<Group> = []
+    let at: Vec<u64> = Vec.filled(parts.len(), 0)
+    for i in 0..parts.len() {
+        let r = root(mut up, i)
+        if r == i {
+            at[i] = out.len()
+            out.push(Group { triangles: [], min: boxes[i].min, max: boxes[i].max })
+        } else { at[i] = at[r] }
+        let g = at[i]
+        for n in parts[i] { out[g].triangles.push(triangles[n]) }
+        out[g].min = stl.Point { x: std.f32.min(out[g].min.x, boxes[i].min.x), y: std.f32.min(out[g].min.y, boxes[i].min.y), z: std.f32.min(out[g].min.z, boxes[i].min.z) }
+        out[g].max = stl.Point { x: std.f32.max(out[g].max.x, boxes[i].max.x), y: std.f32.max(out[g].max.y, boxes[i].max.y), z: std.f32.max(out[g].max.z, boxes[i].max.z) }
+    }
+    out
+}
+
+priv fn root(mut up: Vec<u64>, i: u64) -> u64 {
+    let r = i
+    while up[r] != r { r = up[r] }
+    r
+}
+
+/// Whether two boxes, seen from above, come within `TOGETHER` of each other.
+priv fn near(a: stl.Report, b: stl.Report) -> bool {
+    let m = bloodletter.TOGETHER.to_f32()
+    a.min.x - m <= b.max.x && b.min.x - m <= a.max.x && a.min.y - m <= b.max.y && b.min.y - m <= a.max.y
+}

@@ -8,6 +8,11 @@ pub fn readme.gcode(file: [u8]) -> str fails { stl.Error, bloodletter.Error } {
     print.gcode
 }
 
+/// The G-code of each plate that an STL file needs.
+pub fn readme.plates(file: [u8], settings: bloodletter.Settings) -> Vec<str> fails { stl.Error, bloodletter.Error } {
+    [bloodletter.plan(p, settings)?.print().gcode.clone() for p in bloodletter.plates(stl.decode(file)?, settings)?]
+}
+
 priv fn corner(p: solid.Vec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
 
 test "readme: an STL file becomes G-code" {
@@ -15,4 +20,11 @@ test "readme: an STL file becomes G-code" {
     let gcode = readme.gcode(stl.encode(cube).view_of())?
     assert gcode.starts_with(";FLAVOR:Marlin\n")
     assert gcode.contains("G1 X")
+}
+
+test "readme: a model wider than the bed is two plates" {
+    let two = solid.block(80.0, 80.0, 2.0).union(solid.block(80.0, 80.0, 2.0).translate(100.0, 0.0, 0.0))
+    let mesh: Vec<stl.Triangle> = [stl.Triangle { a: corner(t[0]), b: corner(t[1]), c: corner(t[2]) } for t in two.triangles()]
+    let gcodes = readme.plates(stl.encode(mesh).view_of(), bloodletter.Settings { bed_x: 120.0, bed_y: 120.0 })?
+    assert gcodes.len() == 2 && gcodes[1].contains("G1 X")
 }

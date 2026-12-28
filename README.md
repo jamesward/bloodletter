@@ -27,6 +27,23 @@ pub fn readme.gcode(file: [u8]) -> str fails { stl.Error, bloodletter.Error } {
 `bloodletter.Settings` has every setting with its default. To plan layer by layer, for progress or
 on several threads, use `bloodletter.prepare`, `Job.layer` and `Job.plan`.
 
+### Plates
+
+A model needn't know the printer. When it's larger than the bed, `bloodletter.plates` lays its loose
+parts out anew on as few plates as hold them, each part as it stands, turned only about z, and you
+slice each plate on its own:
+
+```blood
+/// The G-code of each plate that an STL file needs.
+pub fn readme.plates(file: [u8], settings: bloodletter.Settings) -> Vec<str> fails { stl.Error, bloodletter.Error } {
+    [bloodletter.plan(p, settings)?.print().gcode.clone() for p in bloodletter.plates(stl.decode(file)?, settings)?]
+}
+```
+
+A model that fits is one plate, as it is. Parts that come within 2 mm of each other seen from
+above stay together where they are: those printed in place to move, and whatever stands in another.
+A part larger than the bed whichever way it's turned is refused.
+
 ## Use it in a web page
 
 ```bash
