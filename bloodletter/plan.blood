@@ -1,7 +1,8 @@
 /// What the nozzle draws, layer by layer.
 namespace bloodletter
 
-@derive(Copy, std.Eq, std.Show)
+/// The page knows a kind by its `tag()`, its place in this list.
+@derive(Copy, std.Eq, std.Show, std.EnumTag, std.Variants)
 pub enum bloodletter.Kind { Skirt, Support, Outer, Inner, Skin, Infill }
 
 pub struct bloodletter.Path {
