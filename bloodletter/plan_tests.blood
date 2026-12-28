@@ -74,7 +74,7 @@ test "full layers leave no gap, whatever the outline" {
     let part = solid.block(30.0, 24.0, 2.0).subtract(solid.cylinder(5.0, 4.0).translate(3.0, 2.0, 0.0)).union(solid.cylinder(8.0, 2.0).translate(15.0, 10.0, 0.0))
     let triangles = mesh(part)
     let plan = bloodletter.plan(triangles, bloodletter.Settings { infill: 1.0 })?
-    let outline = bloodletter.sections(triangles, stl.report(triangles).min.z.to_f64() + 0.9, 0.2, 1)[0].clone()
+    let outline = bloodletter.sections(triangles, stl.report(triangles).min.z.to_f64() + 0.9, 0.2, 1)?[0].clone()
     let d = Dice { state: 99 }
     let (seen, gaps): (u64, u64) = (0, 0)
     let (lo, hi) = outline.bounds()
@@ -113,7 +113,7 @@ test "supports stand under an arm, clear of the model, and only when asked for" 
     assert advice.contact == 100.0 && advice.hanging > 195.0 && advice.hanging < 200.0 && advice.from == 17.0
     let without = bloodletter.plan(triangles, bloodletter.Settings {})?
     for l in without.layers { for p in l.paths { assert p.kind != bloodletter.Kind.Support } }
-    let outlines = bloodletter.sections(triangles, stl.report(triangles).min.z.to_f64() + 0.1, 0.2, plan.layers.len())
+    let outlines = bloodletter.sections(triangles, stl.report(triangles).min.z.to_f64() + 0.1, 0.2, plan.layers.len())?
     for i in 0..plan.layers.len() {
         for p in plan.layers[i].paths {
             if p.kind == bloodletter.Kind.Support { for q in p.points { assert !outlines[i].contains(q) && flat.distance(outlines[i], q) > 300.0 } }
@@ -175,4 +175,23 @@ test "steep slopes hang, gentle ones and bridges don't" {
     assert hangs(post.union(solid.block(8.0, 4.0, 2.0).translate(8.0, 0.0, 8.0))) > 10.0
     let bored = solid.block(20.0, 20.0, 10.0).subtract(solid.cylinder(4.5, 5.0).translate(0.0, 0.0, -1.0)).subtract(solid.cylinder(2.2, 20.0).translate(0.0, 0.0, -1.0))
     assert hangs(bored) == 0.0
+}
+
+test "crossing sheets with too many long edges are refused, not run out of memory" {
+    let sheets = [{ let x = 10.0f32 + i.to_f32() * 0.01f32; stl.Triangle { a: stl.Point { x, y: 10.0, z: 0.0 }, b: stl.Point { x, y: 210.0, z: 0.0 }, c: stl.Point { x, y: 110.0, z: 0.2 } } } for i in 0..12_000u64]
+    assert refusal(sheets, bloodletter.Settings {}).contains("too much detail")
+}
+
+test "a gyroid too fine for a wide model is refused, and lines aren't" {
+    let frame = mesh(solid.block(900.0, 900.0, 0.2).subtract(solid.block(890.0, 890.0, 2.0).translate(5.0, 5.0, -1.0)))
+    let s = bloodletter.Settings { layer: 0.05, line: 0.2, infill: 0.98, bed_x: 1_000.0, bed_y: 1_000.0 }
+    let said = match try bloodletter.prepare(frame, s) { .Ok(_) => "", .Err(e) => e.message() }
+    assert said.contains("Gyroid infill this dense")
+    let _ = bloodletter.prepare(frame, bloodletter.Settings { pattern: .Lines, ..s })?
+}
+
+test "a coordinate that isn't a number is refused" {
+    let cube = mesh(solid.block(20.0, 20.0, 10.0))
+    cube[0] = stl.Triangle { a: stl.Point { x: 0.0f32 / 0.0f32, y: 0.0, z: 0.0 }, b: cube[0].b, c: cube[0].c }
+    assert refusal(cube, bloodletter.Settings {}).contains("isn't a number")
 }

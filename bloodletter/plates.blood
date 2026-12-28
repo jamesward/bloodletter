@@ -10,6 +10,9 @@ pub const bloodletter.TOGETHER: f64 = 2.0
 /// The room in mm between what's laid out on a plate, and around it.
 pub const bloodletter.APART: f64 = 5.0
 
+/// The most loose parts that are laid out: each is compared with those near it.
+priv const PARTS: u64 = 10_000
+
 /// What stays together: its triangles, and its box.
 priv struct Group { triangles: Vec<stl.Triangle>, min: stl.Point, max: stl.Point }
 
@@ -32,7 +35,7 @@ pub fn bloodletter.plates(triangles: [stl.Triangle], settings: bloodletter.Setti
     if (whole.max.x - whole.min.x).to_f64() + rim <= settings.bed_x && (whole.max.y - whole.min.y).to_f64() + rim <= settings.bed_y {
         return [triangles.to_vec()]
     }
-    let groups = groups_of(triangles)
+    let groups = groups_of(triangles)?
     let (bed_x, bed_y) = (settings.bed_x - rim, settings.bed_y - rim)
     for g in groups {
         let (w, d) = (g.width(), g.depth())
@@ -105,13 +108,20 @@ priv fn moved(g: Group, spot: Spot, p: stl.Point) -> stl.Point {
 }
 
 /// The loose parts, joined where their boxes come within `TOGETHER` of each other.
-priv fn groups_of(triangles: [stl.Triangle]) -> Vec<Group> {
+priv fn groups_of(triangles: [stl.Triangle]) -> Vec<Group> fails { bloodletter.Error } {
     let parts = stl.parts(triangles)
+    if parts.len() > PARTS { fail .TooLarge { message: "The model has ${parts.len()} loose parts, more than can be laid out on plates. Join them, or slice fewer at a time." } }
     let boxes = [stl.report([triangles[i] for i in p]) for p in parts]
     // Each part points to another of its group, the last to itself.
     let up = [i for i in 0..parts.len()]
-    for a in 0..parts.len() {
-        for b in (a + 1)..parts.len() {
+    // From left to right, so that each box is compared with those only that begin before it ends.
+    let across = [i for i in 0..parts.len()]
+    across.sort_by { a, b => if boxes[a].min.x < boxes[b].min.x { .Less } else if boxes[a].min.x > boxes[b].min.x { .Greater } else { a.cmp(b) } }
+    for k in 0..across.len() {
+        let a = across[k]
+        for j in (k + 1)..across.len() {
+            let b = across[j]
+            if boxes[b].min.x - bloodletter.TOGETHER.to_f32() > boxes[a].max.x { break }
             if near(boxes[a], boxes[b]) {
                 let (ra, rb) = (root(mut up, a), root(mut up, b))
                 up[std.num.max(ra, rb)] = std.num.min(ra, rb)

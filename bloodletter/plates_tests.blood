@@ -74,3 +74,11 @@ test "plates: a part larger than the bed whichever way is refused, and says so" 
     let said = match try bloodletter.plates(m, small_bed()) { .Ok(_) => "", .Err(e) => e.message() }
     assert said.contains("A part is 120.0 x 120.0 mm")
 }
+
+test "plates: more loose parts than can be laid out are refused" {
+    let far = stl.Triangle { a: stl.Point { x: 500.0, y: 0.0, z: 0.0 }, b: stl.Point { x: 501.0, y: 0.0, z: 0.0 }, c: stl.Point { x: 500.0, y: 1.0, z: 1.0 } }
+    let many = [{ let (x, y) = ((i % 101).to_f32() * 0.4f32, (i / 101).to_f32() * 0.4f32); stl.Triangle { a: stl.Point { x, y, z: 0.0 }, b: stl.Point { x: x + 0.1f32, y, z: 0.0 }, c: stl.Point { x, y: y + 0.1f32, z: 0.4 } } } for i in 0..10_001u64]
+    many.push(far)
+    let said = match try bloodletter.plates(many, small_bed()) { .Ok(_) => "", .Err(e) => e.message() }
+    assert said.contains("loose parts")
+}
