@@ -14,6 +14,9 @@ priv struct Work {
     text: str
     /// How many plates the model is for this printer (`bloodletter.plates`).
     plates: u64
+    /// The finished print, while its G-code is fetched.
+    plan: Option<bloodletter.Plan>
+    writer: Option<bloodletter.Writer>
 }
 
 /// What the page shows of a finished print.
@@ -25,7 +28,7 @@ priv struct Summary { layers: u64, seconds: f64, filament_mm: f64, grams: f64, c
 /// `slice_plates` says how many plates there are.
 @export("slice_start")
 pub fn slice_start(file: [u8], settings: [u8], plate: u32) -> u64 {
-    let work = Work { job: .None, layers: [], numbers: [], packed: [], memo: bloodletter.Memo.new(), text: "", plates: 0 }
+    let work = Work { job: .None, layers: [], numbers: [], packed: [], memo: bloodletter.Memo.new(), text: "", plates: 0, plan: .None, writer: .None }
     try {
         let wanted = std.json.decode<bloodletter.Settings>(std.bytes.to_str(settings)?)?
         let plates = bloodletter.plates(stl.decode(file)?, wanted)?
@@ -76,14 +79,24 @@ priv fn number_of(kind: bloodletter.Kind) -> f32 {
     }
 }
 
+/// What `slice_layer` answers when the layer can't be planned. `slice_text` says why.
+priv const REFUSED: u32 = 0xffff_ffff
+
 /// Plans layer `i`, from 0. The answer is how many numbers `slice_numbers` has then: six for each
-/// straight piece, which are both ends' x and y, its top's height, and its kind.
+/// straight piece, which are both ends' x and y, its top's height, and its kind. Or it's
+/// `REFUSED`, when the model has more detail than this work may take.
 @export("slice_layer")
 pub fn slice_layer(handle: u64, i: u32) -> u32 {
     on(handle) { mut w =>
         let numbers: Vec<f32> = []
         if w.job is .Some(job) && i.to_u64() < job.count() {
-            let l = job.layer(i.to_u64(), mut w.memo)
+            let l = match try job.layer(i.to_u64(), mut w.memo) {
+                .Ok(l) => l,
+                .Err(e) => {
+                    w.text = e.message()
+                    return REFUSED
+                },
+            }
             for p in l.paths {
                 let n = p.points.len()
                 for k in 1..if p.closed { n + 1 } else { n } {
@@ -141,27 +154,61 @@ pub fn slice_put(handle: u64, i: u32, data: [f64]) -> u32 {
     }
 }
 
-/// After the last layer: 1 when there's a print. The G-code is then the text, with a line of
-/// JSON before it that has what `Summary` has. Otherwise the text says why not.
+/// After the last layer: 1 when there's a print. The text is then a line of JSON with what
+/// `Summary` has, and `slice_gcode` gives the G-code. Otherwise the text says why not.
 @export("slice_finish")
 pub fn slice_finish(handle: u64) -> u32 {
     on(handle) { mut w =>
         let .Some(job) = w.job else { return 0 }
         let lost = 0.0
         for l in w.layers { lost += l.lost }
-        match try job.plan(std.mem.take(mut w.layers)) {
+        let plan = match try job.plan(std.mem.take(mut w.layers)) {
+            .Ok(plan) => plan,
             .Err(e) => {
                 w.text = e.message()
-                0
-            },
-            .Ok(plan) => {
-                let print = plan.print()
-                let advice = job.advice()
-                let summary = Summary { layers: print.layers, seconds: print.seconds, filament_mm: print.filament, grams: print.grams(job.settings), contact: advice.contact, hanging: advice.hanging, hanging_from: advice.from, lost: lost * job.settings.layer }
-                w.text = "${std.json.encode(summary)}\n${print.gcode}"
-                1
+                return 0
             },
         }
+        let advice = match try job.advice() {
+            .Ok(a) => a,
+            .Err(e) => {
+                w.text = e.message()
+                return 0
+            },
+        }
+        let writer = plan.writer()
+        let layers = plan.layers.len()
+        let grams = bloodletter.Print { gcode: "", layers, seconds: writer.seconds, filament: writer.filament }.grams(job.settings)
+        let summary = Summary { layers, seconds: writer.seconds, filament_mm: writer.filament, grams, contact: advice.contact, hanging: advice.hanging, hanging_from: advice.from, lost: lost * job.settings.layer }
+        w.text = std.json.encode(summary)
+        w.plan = .Some(move plan)
+        w.writer = .Some(writer)
+        1
+    }
+}
+
+/// About how many bytes of G-code `slice_gcode` gives at a time: a layer may have more.
+priv const PIECE: u64 = 1_048_576
+
+/// After `slice_finish`: the next of the G-code, as the text. The answer is how many bytes
+/// it has, 0 after the end. The G-code is never held whole here.
+@export("slice_gcode")
+pub fn slice_gcode(handle: u64) -> u32 {
+    on(handle) { mut w =>
+        w.text = ""
+        let more = false
+        if w.plan is .Some(plan) && w.writer is .Some(at) {
+            let writer = at
+            more = true
+            while more && w.text.len() < PIECE { more = plan.write(mut writer, mut w.text) }
+            w.writer = .Some(writer)
+        }
+        // What the print was made of isn't needed any longer.
+        if !more {
+            w.plan = .None
+            w.writer = .None
+        }
+        w.text.len().to_u32()
     }
 }
 

@@ -1,7 +1,8 @@
 // A worker that slices: slicer.wasm (from webslicer/, in Blood) does it, layer by layer, so
 // that the page stays quick and hears how far it is. It takes one {file, settings, plate} and answers
 // with {done, of} for each step, and at the end {segments, ends, summary, gcode, plates} or {error}.
-// `plate` is from 0, and `plates` is how many the model is for this printer.
+// `plate` is from 0, and `plates` is how many the model is for this printer. `gcode` is a Blob,
+// made of pieces, as the G-code of a large print is more than one buffer should hold.
 // It starts more workers like itself, which get a `share` too: of every `of` blocks
 // of layers they plan the one with number `mine`, and send each layer back.
 let x
@@ -40,14 +41,29 @@ function* own(mine, of, count) {
   for (let from = mine * BLOCK; from < count; from += of * BLOCK) for (let i = from; i < Math.min(from + BLOCK, count); i++) yield i
 }
 
+/** What `slice_layer` answers for a layer with more detail than the module may work on. */
+const REFUSED = 0xffffffff
+/** A layer the module refused, with its reason. */
+class Refused extends Error {}
+
 /** Plans a layer. The answer is what to draw of it. */
-const plan = (work, i) => taken(Float32Array, x.slice_layer(work, i), (at, n) => x.slice_numbers(work, at, n))
+function plan(work, i) {
+  // A u32 comes back as a signed number.
+  const n = x.slice_layer(work, i) >>> 0
+  if (n === REFUSED) throw new Refused(new TextDecoder().decode(text(work)))
+  return taken(Float32Array, n, (at, n) => x.slice_numbers(work, at, n))
+}
 
 async function help(data) {
   const { work, count } = await begin(data)
-  for (const i of own(data.share.mine, data.share.of, count)) {
-    const numbers = plan(work, i), packed = taken(Float64Array, x.slice_pack(work, i), (at, n) => x.slice_packed(work, at, n))
-    postMessage({ i, numbers, packed }, [numbers.buffer, packed.buffer])
+  try {
+    for (const i of own(data.share.mine, data.share.of, count)) {
+      const numbers = plan(work, i), packed = taken(Float64Array, x.slice_pack(work, i), (at, n) => x.slice_packed(work, at, n))
+      postMessage({ i, numbers, packed }, [numbers.buffer, packed.buffer])
+    }
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e
+    postMessage({ refused: e.message })
   }
   postMessage({ over: true })
 }
@@ -60,7 +76,7 @@ function helpers(data, of, got) {
     const end = () => { worker?.terminate(); over() }
     try {
       worker = new Worker('/slicer.js')
-      worker.onmessage = e => e.data.i === undefined ? end() : got(e.data)
+      worker.onmessage = e => e.data.i === undefined && !e.data.refused ? end() : got(e.data)
       worker.onerror = end
       worker.postMessage({ ...data, share: { mine: k + 1, of } })
     } catch { end() }
@@ -71,7 +87,8 @@ async function slice(data) {
   // A small model is done before a helper has started.
   const of = data.alone ? 1 : data.file.byteLength < 100_000 ? 1 : Math.max(1, Math.min(6, navigator.hardwareConcurrency || 1))
   const early = [], parts = []
-  let take = m => early.push(m), done = 0, told = 0
+  // Why a helper couldn't plan a layer: then the model can't be sliced.
+  let take = m => early.push(m), done = 0, told = 0, refused
   const helping = helpers(data, of, m => take(m))
   const { work, count, plates } = await begin(data)
   if (!count) return { error: new TextDecoder().decode(text(work)) || 'out of memory' }
@@ -80,7 +97,8 @@ async function slice(data) {
     done++
     if (performance.now() - told > 60) { postMessage({ done, of: count }); told = performance.now() }
   }
-  take = ({ i, numbers, packed }) => {
+  take = ({ i, numbers, packed, refused: why }) => {
+    if (why) { refused ??= why; return }
     const put = lent(packed.byteLength, at => {
       new Float64Array(x.memory.buffer, at, packed.length).set(packed)
       return x.slice_put(work, i, at, packed.length)
@@ -88,27 +106,38 @@ async function slice(data) {
     if (put) add(i, numbers)
   }
   early.forEach(take)
-  for (const i of own(0, of, count)) {
-    add(i, plan(work, i))
-    // Lets in what the helpers sent.
-    if (of > 1) await new Promise(next => setTimeout(next))
+  try {
+    for (const i of own(0, of, count)) {
+      if (refused) return { error: refused }
+      add(i, plan(work, i))
+      // Lets in what the helpers sent.
+      if (of > 1) await new Promise(next => setTimeout(next))
+    }
+    await Promise.all(helping)
+    if (refused) return { error: refused }
+    for (let i = 0; i < count; i++) if (!parts[i]) add(i, plan(work, i))
+  } catch (e) {
+    // The helpers stop with this worker.
+    if (e instanceof Refused) return { error: e.message }
+    throw e
   }
-  await Promise.all(helping)
-  for (let i = 0; i < count; i++) if (!parts[i]) add(i, plan(work, i))
 
   const good = x.slice_finish(work), out = text(work)
   if (!good) return { error: new TextDecoder().decode(out) }
-  const line = out.indexOf(10), ends = new Uint32Array(count), segments = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
+  // The G-code comes a piece at a time, so that the module never holds it whole.
+  const pieces = []
+  while (x.slice_gcode(work)) pieces.push(text(work))
+  const ends = new Uint32Array(count), segments = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
   let at = 0
   parts.forEach((p, i) => { segments.set(p, at); at += p.length; ends[i] = at / 6 })
-  return { segments, ends, summary: JSON.parse(new TextDecoder().decode(out.subarray(0, line))), gcode: out.slice(line + 1), plates }
+  return { segments, ends, summary: JSON.parse(new TextDecoder().decode(out)), gcode: new Blob(pieces, { type: 'text/x.gcode' }), plates }
 }
 
 onmessage = async e => {
   try {
     if (e.data.share) return await help(e.data)
     const r = await slice(e.data)
-    postMessage(r, r.error ? [] : [r.segments.buffer, r.ends.buffer, r.gcode.buffer])
+    postMessage(r, r.error ? [] : [r.segments.buffer, r.ends.buffer])
   } catch (error) {
     // A trap in the module, most likely for want of memory.
     postMessage({ error: `This model is too much for the slicer here (${error.message}). Try thicker layers.` })

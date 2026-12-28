@@ -108,7 +108,7 @@ test "supports stand under an arm, clear of the model, and only when asked for" 
     let triangles = mesh(part)
     let plan = bloodletter.plan(triangles, bloodletter.Settings { supports: true })?
     assert count(plan.layers[40], .Support) > 0 && count(plan.layers[plan.layers.len() - 1], .Support) == 0
-    let advice = bloodletter.prepare(triangles, bloodletter.Settings {})?.advice()
+    let advice = bloodletter.prepare(triangles, bloodletter.Settings {})?.advice()?
     // The arm reaches out by 20 mm, 10 mm wide, at 17 mm.
     assert advice.contact == 100.0 && advice.hanging > 195.0 && advice.hanging < 200.0 && advice.from == 17.0
     let without = bloodletter.plan(triangles, bloodletter.Settings {})?
@@ -133,18 +133,18 @@ test "what doesn't fit, or can't be, is refused with a reason" {
 
 test "sunk lettering on the underside spans, a ledge hangs" {
     let slot = solid.block(20.0, 20.0, 4.0).subtract(solid.block(10.0, 3.0, 2.0).translate(0.0, 0.0, -1.0))
-    assert bloodletter.prepare(mesh(slot), bloodletter.Settings {})?.advice().hanging == 0.0
+    assert bloodletter.prepare(mesh(slot), bloodletter.Settings {})?.advice()?.hanging == 0.0
     let ledge = solid.block(20.0, 20.0, 4.0).union(solid.block(4.0, 10.0, 2.0).translate(11.0, 0.0, 2.0))
-    assert bloodletter.prepare(mesh(ledge), bloodletter.Settings {})?.advice().hanging > 25.0
+    assert bloodletter.prepare(mesh(ledge), bloodletter.Settings {})?.advice()?.hanging > 25.0
 }
 
 test "a pin held at both ends spans, one held at one end hangs" {
     let posts = solid.block(4.0, 8.0, 10.0).translate(-6.0, 0.0, 0.0)
     let one = posts.union(solid.block(8.0, 3.0, 3.0).translate(0.0, 0.0, 5.0))
     let two = one.union(solid.block(4.0, 8.0, 10.0).translate(6.0, 0.0, 0.0))
-    let advice = bloodletter.prepare(mesh(one), bloodletter.Settings {})?.advice()
+    let advice = bloodletter.prepare(mesh(one), bloodletter.Settings {})?.advice()?
     assert advice.hanging > 20.0 && std.f64.abs(advice.at.2 - 5.0) < 0.11
-    assert bloodletter.prepare(mesh(two), bloodletter.Settings {})?.advice().hanging == 0.0
+    assert bloodletter.prepare(mesh(two), bloodletter.Settings {})?.advice()?.hanging == 0.0
 }
 
 test "thin walls are solid, whatever their width" {
@@ -159,7 +159,7 @@ test "thin walls are solid, whatever their width" {
 }
 
 test "steep slopes hang, gentle ones and bridges don't" {
-    let hangs: fn(solid.Solid) -> f64 = { s => match try bloodletter.prepare(mesh(s), bloodletter.Settings {}) { .Ok(job) => job.advice().hanging, .Err(_) => -1.0 } }
+    let hangs: fn(solid.Solid) -> f64 = { s => match try bloodletter.prepare(mesh(s), bloodletter.Settings {}) { .Ok(job) => match try job.advice() { .Ok(a) => a.hanging, .Err(_) => -1.0 }, .Err(_) => -1.0 } }
     let post = solid.cylinder(6.0, 10.0)
     let flare: fn(f64) -> solid.Solid = { r => solid.cylinder(6.0, 10.0).union(solid.cone(6.0, r, 10.0).translate(0.0, 0.0, 10.0)) }
     // 45, 56, 67 and 80 degrees from upright.
@@ -177,9 +177,28 @@ test "steep slopes hang, gentle ones and bridges don't" {
     assert hangs(bored) == 0.0
 }
 
-test "crossing sheets with too many long edges are refused, not run out of memory" {
-    let sheets = [{ let x = 10.0f32 + i.to_f32() * 0.01f32; stl.Triangle { a: stl.Point { x, y: 10.0, z: 0.0 }, b: stl.Point { x, y: 210.0, z: 0.0 }, c: stl.Point { x, y: 110.0, z: 0.2 } } } for i in 0..12_000u64]
-    assert refusal(sheets, bloodletter.Settings {}).contains("too much detail")
+test "a model with more detail than its work allows is refused, not trapped" {
+    // Thin walls that cross each other, 40 each way.
+    let lattice: Vec<stl.Triangle> = []
+    for i in 0..40u64 {
+        let at = i.to_f64() * 2.5
+        for t in mesh(solid.block(100.0, 0.1, 0.4).translate(0.0, at, 0.0)) { lattice.push(t) }
+        for t in mesh(solid.block(0.1, 100.0, 0.4).translate(at, 0.0, 0.0)) { lattice.push(t) }
+    }
+    let s = bloodletter.Settings {}
+    let little = flat.Work { left: 200_000 }
+    let said = match try bloodletter.prepare_within(lattice, s, mut little) { .Ok(_) => "", .Err(e) => e.message() }
+    assert said.contains("too much detail")
+    // And each of the steps after the cutting.
+    let job = bloodletter.prepare(lattice, s)?
+    let memo = bloodletter.Memo.within(flat.Work { left: 200_000 })
+    let layer = match try job.layer(0, mut memo) { .Ok(_) => "", .Err(e) => e.message() }
+    assert layer.contains("too much detail")
+    let advice = match try job.advice_within(mut little) { .Ok(_) => "", .Err(e) => e.message() }
+    assert advice.contains("too much detail")
+    // With all the work it may do, it slices.
+    let all = bloodletter.Memo.new()
+    let _ = job.layer(0, mut all)?
 }
 
 test "a gyroid too fine for a wide model is refused, and lines aren't" {
@@ -200,4 +219,33 @@ test "a layer that cuts nothing, under a part that floats, is empty" {
     let gap = mesh(solid.block(20.0, 20.0, 2.0).union(solid.block(20.0, 20.0, 2.0).translate(0.0, 0.0, 5.0)))
     let outlines = bloodletter.sections(gap, stl.report(gap).min.z.to_f64() + 0.1, 0.2, 35)?
     assert outlines[17].loops.is_empty() && !outlines[0].loops.is_empty() && !outlines[30].loops.is_empty()
+}
+
+test "a brim's rings lie a line apart, the outermost as far out as asked, around each post" {
+    // Two posts too far apart for the brim to join them, and a hole the brim stays out of.
+    let posts = solid.block(10.0, 10.0, 1.0).subtract(solid.block(4.0, 4.0, 3.0).translate(3.0, 3.0, -1.0)).union(solid.block(10.0, 10.0, 1.0).translate(30.0, 0.0, 0.0))
+    let plan = bloodletter.plan(mesh(posts), bloodletter.Settings { brim: 3.0 })?
+    let rings = [p.clone() for p in plan.layers[0].paths if p.kind == bloodletter.Kind.Skirt]
+    // 3 mm is 7 lines 0.407 mm apart, the first half of one out.
+    assert rings.len() == 14
+    let widest = 0i64
+    for r in rings {
+        let (lo, hi) = flat.Region { loops: [r.points.clone()] }.bounds()
+        assert hi.x - lo.x >= 10_000
+        widest = std.num.max(widest, std.num.min(hi.x - lo.x, hi.y - lo.y))
+    }
+    let want: i64 = 10_000 + 2 * (203 + 6 * 407)
+    assert widest >= want - 20 && widest <= want + 20
+}
+
+test "a wide brim around many posts takes little work" {
+    let posts: Vec<stl.Triangle> = []
+    for i in 0..12u64 {
+        for k in 0..12u64 { for t in mesh(solid.block(0.8, 0.8, 0.6).translate(i.to_f64() * 1.5, k.to_f64() * 1.5, 0.0)) { posts.push(t) } }
+    }
+    let job = bloodletter.prepare(posts, bloodletter.Settings { brim: 20.0 })?
+    // Each ring offset from the whole layer took more than this.
+    let memo = bloodletter.Memo.within(flat.Work { left: 30_000_000 })
+    let first = job.layer(0, mut memo)?
+    assert first.paths.any { p => p.kind == bloodletter.Kind.Skirt }
 }

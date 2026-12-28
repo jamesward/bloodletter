@@ -1,0 +1,21 @@
+namespace bloodletter
+
+test "the G-code written a piece at a time is the whole print's" {
+    let cube: Vec<stl.Triangle> = [stl.Triangle { a: corner_of(t[0]), b: corner_of(t[1]), c: corner_of(t[2]) } for t in solid.block(20.0, 20.0, 3.0).triangles()]
+    let plan = bloodletter.plan(cube, bloodletter.Settings {})?
+    let print = plan.print()
+    let w = plan.writer()
+    assert w.seconds == print.seconds && w.filament == print.filament
+    let (pieces, whole): (u64, str) = (0, "")
+    let piece = ""
+    while plan.write(mut w, mut piece) {
+        pieces += 1
+        whole.push(piece)
+        piece = ""
+    }
+    // The start, each layer and the end.
+    assert pieces == plan.layers.len() + 2 && whole == print.gcode
+    assert !plan.write(mut w, mut piece) && piece == ""
+}
+
+priv fn corner_of(p: solid.Vec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }

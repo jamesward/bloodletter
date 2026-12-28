@@ -28,7 +28,7 @@ test "fill: a wall hook printed on its side has no infill outside its layers" {
     let outside: u64 = 0
     for i in 0..job.count() {
         let near = job.outlines[i].offset(50)
-        for p in job.layer(i, mut memo).paths { if p.kind == .Infill { for q in p.points { if !near.contains(q) { outside += 1 } } } }
+        for p in job.layer(i, mut memo)?.paths { if p.kind == .Infill { for q in p.points { if !near.contains(q) { outside += 1 } } } }
     }
     assert outside == 0
 }

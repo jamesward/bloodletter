@@ -10,33 +10,18 @@ priv fn crossing(p: stl.Point, q: stl.Point, z: f64) -> flat.Pt {
     flat.pt(bloodletter.um(ax + (b.x.to_f64() - ax) * part), bloodletter.um(ay + (b.y.to_f64() - ay) * part))
 }
 
-/// The most entries that one layer's pieces of outline may take in `flat.resolve`, which lists
-/// each piece in every strip that it reaches across: about 40 bytes an entry.
-priv const ENTRIES: i64 = 4_000_000
-
-/// Refuses a layer that would run `flat.resolve` out of memory, which would be a trap: many
-/// long pieces. It counts the strips the way `flat.resolve` makes them.
-priv fn affordable(edges: [flat.Edge]) fails { bloodletter.Error } {
-    // Before the span, which would overflow.
-    if edges.is_empty() { return }
-    let (from, to): (i64, i64) = (i64.MAX, i64.MIN)
-    for e in edges {
-        from = std.num.min(from, std.num.min(e.a.y, e.b.y))
-        to = std.num.max(to, std.num.max(e.a.y, e.b.y))
-    }
-    let count = std.num.clamp(edges.len().to_i64() / 8, 1, 4_096)
-    let size = (to - from) / count + 1
-    let entries: i64 = 0
-    for e in edges {
-        let (low, high) = (std.num.min(e.a.y, e.b.y), std.num.max(e.a.y, e.b.y))
-        entries += std.num.min((high + 1 - from) / size, count - 1) - std.num.max(low - 1 - from, 0) / size + 1
-    }
-    if entries > ENTRIES { fail .TooLarge { message: "A layer of the model has too much detail. Simplify the model, or check that its surface is closed." } }
-}
-
 /// The model's outline at each of `count` heights: the first `first`, and each other `step`
 /// above the one before.
 pub fn bloodletter.sections(triangles: [stl.Triangle], first: f64, step: f64, count: u64) -> Vec<flat.Region> fails { bloodletter.Error } {
+    let work = flat.Work { left: bloodletter.WORK }
+    match try cut(triangles, first, step, count, mut work) {
+        .Ok(out) => out,
+        .Err(_) => fail too_intricate(),
+    }
+}
+
+/// `bloodletter.sections`, with no more than the work left in `work`.
+priv fn cut(triangles: [stl.Triangle], first: f64, step: f64, count: u64, mut work: flat.Work) -> Vec<flat.Region> fails { flat.TooLarge } {
     let edges: Vec<Vec<flat.Edge>> = []
     for _ in 0..count { edges.push([]) }
     for t in triangles {
@@ -62,8 +47,9 @@ pub fn bloodletter.sections(triangles: [stl.Triangle], first: f64, step: f64, co
     }
     let out: Vec<flat.Region> = []
     for i in 0..count {
-        affordable(edges[i])?
-        out.push(flat.resolve(std.mem.take(mut edges[i]), .Union).simplified(12))
+        let part = part_of(work)
+        out.push(flat.resolve_within(std.mem.take(mut edges[i]), .Union, mut part)?.simplified_within(12, mut part)?)
+        spent(mut work, part)
     }
     out
 }

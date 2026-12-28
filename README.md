@@ -25,7 +25,12 @@ pub fn readme.gcode(file: [u8]) -> str fails { stl.Error, bloodletter.Error } {
 ```
 
 `bloodletter.Settings` has every setting with its default. To plan layer by layer, for progress or
-on several threads, use `bloodletter.prepare`, `Job.layer` and `Job.plan`.
+on several threads, use `bloodletter.prepare`, `Job.layer` and `Job.plan`. `Plan.writer` and
+`Plan.write` give the G-code a layer at a time, for a print too large to hold whole.
+
+A model is refused, not sliced for hours, when it has more detail than `bloodletter.WORK` allows:
+about a minute and a half for each of cutting it, its layers and its advice. `prepare_within`,
+`Memo.within` and `Job.advice_within` take a `flat.Work` of your own.
 
 ### Plates
 
