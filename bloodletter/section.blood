@@ -17,6 +17,8 @@ priv const ENTRIES: i64 = 4_000_000
 /// Refuses a layer that would run `flat.resolve` out of memory, which would be a trap: many
 /// long pieces. It counts the strips the way `flat.resolve` makes them.
 priv fn affordable(edges: [flat.Edge]) fails { bloodletter.Error } {
+    // Before the span, which would overflow.
+    if edges.is_empty() { return }
     let (from, to): (i64, i64) = (i64.MAX, i64.MIN)
     for e in edges {
         from = std.num.min(from, std.num.min(e.a.y, e.b.y))

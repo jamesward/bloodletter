@@ -195,3 +195,9 @@ test "a coordinate that isn't a number is refused" {
     cube[0] = stl.Triangle { a: stl.Point { x: 0.0f32 / 0.0f32, y: 0.0, z: 0.0 }, b: cube[0].b, c: cube[0].c }
     assert refusal(cube, bloodletter.Settings {}).contains("isn't a number")
 }
+
+test "a layer that cuts nothing, under a part that floats, is empty" {
+    let gap = mesh(solid.block(20.0, 20.0, 2.0).union(solid.block(20.0, 20.0, 2.0).translate(0.0, 0.0, 5.0)))
+    let outlines = bloodletter.sections(gap, stl.report(gap).min.z.to_f64() + 0.1, 0.2, 35)?
+    assert outlines[17].loops.is_empty() && !outlines[0].loops.is_empty() && !outlines[30].loops.is_empty()
+}
