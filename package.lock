@@ -5,7 +5,7 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "2226e5cd3c7cc3ffe7fc753b8e9a912ba6e3151b"
+      commit: "c408fb947e51ddb7ea090c18c4fd6c53dd2ebe87"
       hash: "blake3:e3ca0dffcb252e190a7ea078c6ccbc13789891bc03cc0753402e90c4e2ec72d9"
       path: "flat"
     }
@@ -23,7 +23,7 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "2226e5cd3c7cc3ffe7fc753b8e9a912ba6e3151b"
+      commit: "c408fb947e51ddb7ea090c18c4fd6c53dd2ebe87"
       hash: "blake3:fdde1ff5bf26d21b0a1cd71d593609343e1cb7a280b5e66501253b142d2da6e1"
       path: "solid"
       deps: ["flat", "math"]
@@ -34,7 +34,7 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "2226e5cd3c7cc3ffe7fc753b8e9a912ba6e3151b"
+      commit: "c408fb947e51ddb7ea090c18c4fd6c53dd2ebe87"
       hash: "blake3:d87dbf189df2ec1bba53cadc9b67bd6599405d3feeb01e6f4f8128804d43e514"
       path: "stl"
       deps: ["math"]
