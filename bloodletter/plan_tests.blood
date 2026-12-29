@@ -8,7 +8,7 @@ priv fn roll(mut d: Dice, below: i64) -> i64 {
     (d.state % below.to_u64()).to_i64()
 }
 
-priv fn point(p: solid.Vec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
+priv fn point(p: math.DVec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
 
 /// How many paths of a kind a layer has.
 priv fn count(layer: bloodletter.Layer, kind: bloodletter.Kind) -> u64 {

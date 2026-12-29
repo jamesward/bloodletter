@@ -18,7 +18,7 @@ test "the G-code written a piece at a time is the whole print's" {
     assert !plan.write(mut w, mut piece) && piece == ""
 }
 
-priv fn corner_of(p: solid.Vec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
+priv fn corner_of(p: math.DVec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
 
 /// How many digits `word` has after its point.
 priv fn decimals(word: str) -> u64 {

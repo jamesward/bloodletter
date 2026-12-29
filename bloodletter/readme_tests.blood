@@ -13,7 +13,7 @@ pub fn readme.plates(file: [u8], settings: bloodletter.Settings) -> Vec<str> fai
     [bloodletter.plan(p, settings)?.print().gcode.clone() for p in bloodletter.plates(stl.decode(file)?, settings)?]
 }
 
-priv fn corner(p: solid.Vec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
+priv fn corner(p: math.DVec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
 
 test "readme: an STL file becomes G-code" {
     let cube: Vec<stl.Triangle> = [stl.Triangle { a: corner(t[0]), b: corner(t[1]), c: corner(t[2]) } for t in solid.block(10.0, 10.0, 2.0).triangles()]
