@@ -8,5 +8,6 @@ Package {
     ]
     test_deps: [
         Dep { name: "solid", source: .Git { url: "https://github.com/jamesward/blood-solid", branch: "main", path: "solid" }, caps: [] }
+        Dep { name: "math", source: .Blood, caps: [] }
     ]
 }
