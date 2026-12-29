@@ -3,8 +3,8 @@
 // with {done, of} for each step, and at the end {segments, ends, summary, gcode, plates} or {error}.
 // `plate` is from 0, and `plates` is how many the model is for this printer. `gcode` is a Blob,
 // made of pieces, as the G-code of a large print is more than one buffer should hold.
-// It starts more workers like itself, which get a `share` too: of every `of` blocks
-// of layers they plan the one with number `mine`, and send each layer back.
+// It starts more workers like itself, which get a `share` and the compiled `module` too: of every
+// `of` blocks of layers they plan the one with number `mine`, and send each layer back.
 let x
 
 function lent(bytes, use) {
@@ -25,10 +25,9 @@ const taken = (Kind, count, fill) => lent(count * Kind.BYTES_PER_ELEMENT, at => 
 })
 const text = work => taken(Uint8Array, x.slice_text_len(work), (at, n) => x.slice_text(work, at, n))
 
-/** Loads the module and cuts the model. */
-async function begin({ file, settings, plate = 0 }) {
-  const { instance } = await WebAssembly.instantiateStreaming(fetch('/slicer.wasm'), {})
-  x = instance.exports
+/** Starts the module, compiled once by the first worker, and cuts the model. */
+async function begin({ file, settings, plate = 0 }, module) {
+  x = (await WebAssembly.instantiate(await module, {})).exports
   x.__wasm_call_ctors()
   const stl = new Uint8Array(file), wanted = new TextEncoder().encode(JSON.stringify(settings))
   const work = x.slice_start(copyIn(stl), stl.length, copyIn(wanted), wanted.length, plate)
@@ -55,7 +54,7 @@ function plan(work, i) {
 }
 
 async function help(data) {
-  const { work, count } = await begin(data)
+  const { work, count } = await begin(data, data.module)
   try {
     for (const i of own(data.share.mine, data.share.of, count)) {
       const numbers = plan(work, i), packed = taken(Float64Array, x.slice_pack(work, i), (at, n) => x.slice_packed(work, at, n))
@@ -68,8 +67,9 @@ async function help(data) {
   postMessage({ over: true })
 }
 
-/** Helpers for the layers that aren't this worker's own. What they send goes to `got`. */
-function helpers(data, of, got) {
+/** Helpers for the layers that aren't this worker's own. What they send goes to `got`.
+ * They start at once, and get the module when it's compiled, so that it's fetched only once. */
+function helpers(data, module, of, got) {
   return Array.from({ length: of - 1 }, (_, k) => new Promise(over => {
     let worker
     // One that fails, for want of memory perhaps, leaves its layers to this worker.
@@ -78,7 +78,7 @@ function helpers(data, of, got) {
       worker = new Worker('/slicer.js')
       worker.onmessage = e => e.data.i === undefined && !e.data.refused ? end() : got(e.data)
       worker.onerror = end
-      worker.postMessage({ ...data, share: { mine: k + 1, of } })
+      module.then(m => worker.postMessage({ ...data, module: m, share: { mine: k + 1, of } }), end)
     } catch { end() }
   }))
 }
@@ -89,8 +89,9 @@ async function slice(data) {
   const early = [], parts = []
   // Why a helper couldn't plan a layer: then the model can't be sliced.
   let take = m => early.push(m), done = 0, told = 0, refused
-  const helping = helpers(data, of, m => take(m))
-  const { work, count, plates } = await begin(data)
+  const module = WebAssembly.compileStreaming(fetch('/slicer.wasm'))
+  const helping = helpers(data, module, of, m => take(m))
+  const { work, count, plates } = await begin(data, module)
   if (!count) return { error: new TextDecoder().decode(text(work)) || 'out of memory' }
   const add = (i, numbers) => {
     parts[i] = numbers

@@ -55,8 +55,8 @@ A part larger than the bed whichever way it's turned is refused.
 blood build webslicer --target wasm32-unknown-unknown --emit cdylib --release -o slicer.wasm
 ```
 
-The module imports nothing. `webslicer/slicer.js` is a worker that loads it from `/slicer.wasm` and shares
-the layers among several workers. Its first lines say what to send it and what it answers.
+The module imports nothing. `webslicer/slicer.js` is a worker that loads it from `/slicer.wasm`, compiles it once, and
+shares it and the layers among several workers. Its first lines say what to send it and what it answers.
 
 ## What's here
 
