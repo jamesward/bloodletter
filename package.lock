@@ -5,7 +5,7 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "c408fb947e51ddb7ea090c18c4fd6c53dd2ebe87"
+      commit: "79810e360359331c3751810781ed6c13881187bb"
       hash: "blake3:e3ca0dffcb252e190a7ea078c6ccbc13789891bc03cc0753402e90c4e2ec72d9"
       path: "flat"
     }
@@ -13,9 +13,9 @@ Lock {
       name: "math"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:4cab60c623580f21264a107fb388a3527db9069bb9585cac0d213dde827eb158"
+      ref: "refs/tags/v0.0.27"
+      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
+      hash: "blake3:90df5c66f860f9012a2e01d3c6dd12ea05e98e2c985f632ee668e533ba6b535c"
       path: "pkg/math"
     }
     LockedDep {
@@ -23,8 +23,8 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "c408fb947e51ddb7ea090c18c4fd6c53dd2ebe87"
-      hash: "blake3:fdde1ff5bf26d21b0a1cd71d593609343e1cb7a280b5e66501253b142d2da6e1"
+      commit: "79810e360359331c3751810781ed6c13881187bb"
+      hash: "blake3:80fce81d52f00ed608739b89cc5c580fdafd1c076d3cdf9cbf8bb0c86cf3706d"
       path: "solid"
       deps: ["flat", "math"]
       test_only: true
@@ -34,7 +34,7 @@ Lock {
       url: "https://github.com/jamesward/blood-solid"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "c408fb947e51ddb7ea090c18c4fd6c53dd2ebe87"
+      commit: "79810e360359331c3751810781ed6c13881187bb"
       hash: "blake3:d87dbf189df2ec1bba53cadc9b67bd6599405d3feeb01e6f4f8128804d43e514"
       path: "stl"
       deps: ["math"]
