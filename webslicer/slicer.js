@@ -7,10 +7,14 @@
 // `of` blocks of layers they plan the one with number `mine`, and send each layer back.
 let x
 
+// Freed only when `use` returns: after a trap the module refuses every call, `blood_free` too, and
+// freeing in a `finally` would trap again and hide the first error. The worker then starts a new module.
 function lent(bytes, use) {
   const size = Math.max(bytes, 1), at = x.blood_alloc(size, 8)
   if (!at) throw new Error('out of memory')
-  try { return use(at) } finally { x.blood_free(at, size, 8) }
+  const r = use(at)
+  x.blood_free(at, size, 8)
+  return r
 }
 const copyIn = list => {
   const at = x.blood_alloc(Math.max(list.byteLength, 1), 8)
