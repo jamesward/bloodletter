@@ -10,13 +10,6 @@ priv fn roll(mut d: Dice, below: i64) -> i64 {
 
 priv fn point(p: math.DVec3) -> stl.Point { stl.Point { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
 
-/// How many paths of a kind a layer has.
-priv fn count(layer: bloodletter.Layer, kind: bloodletter.Kind) -> u64 {
-    let n: u64 = 0
-    for p in layer.paths { if p.kind == kind { n += 1 } }
-    n
-}
-
 /// The refusal of a print, or nothing.
 priv fn refusal(triangles: [stl.Triangle], s: bloodletter.Settings) -> str {
     match try bloodletter.plan(triangles, s) {
@@ -107,7 +100,7 @@ test "supports stand under an arm, clear of the model, and only when asked for" 
     let part = solid.block(10.0, 10.0, 20.0).union(solid.block(30.0, 10.0, 3.0).translate(10.0, 0.0, 17.0))
     let triangles = mesh(part)
     let plan = bloodletter.plan(triangles, bloodletter.Settings { supports: true })?
-    assert count(plan.layers[40], .Support) > 0 && count(plan.layers[plan.layers.len() - 1], .Support) == 0
+    assert plan.layers[40].paths.count { p => p.kind == .Support } > 0 && plan.layers[plan.layers.len() - 1].paths.count { p => p.kind == .Support } == 0
     let advice = bloodletter.prepare(triangles, bloodletter.Settings {})?.advice()?
     // The arm reaches out by 20 mm, 10 mm wide, at 17 mm.
     assert advice.contact == 100.0 && advice.hanging > 195.0 && advice.hanging < 200.0 && advice.from == 17.0
@@ -281,5 +274,5 @@ test "a layer of a tube with thousands of teeth on its walls slices" {
     let job = bloodletter.prepare(tube, bloodletter.Settings {})?
     let memo = bloodletter.Memo.new()
     let layer = job.layer(0, mut memo)?
-    assert count(layer, bloodletter.Kind.Outer) == 2
+    assert layer.paths.count { p => p.kind == .Outer } == 2
 }
