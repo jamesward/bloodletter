@@ -42,7 +42,7 @@ A mesh is whatever someone made it: the page slices files from anywhere, and a l
 
 ## Exceptions
 
-What stays ours though Blood has something near it (checked against Blood 0.0.29):
+What stays ours though Blood has something near it (checked against Blood 0.0.30):
 
 - `plates.blood`'s `root`, a few lines of union-find, rather than `pkg/graph`'s `Components`: it joins parts while it sweeps their boxes, numbers each group by its first part, and keeps `bloodletter` free of another package.
 - The slicer's plane geometry, rather than `pkg/math`'s `DVec2`: it works on `flat.Pt` in whole micrometres, and `DVec2` has no rotation for the fills' and bridges' `sin_cos` turns. The one overlap, the dot product of two moves' directions in `gcode.blood`'s `duration`, is one line and doesn't need `math` as a dependency of the library. The tests name `math.DVec3`, the corners of `solid.Solid.triangles`, so `math` is a test dependency.
